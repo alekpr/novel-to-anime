@@ -1,7 +1,9 @@
 import type { Types } from "mongoose";
+import { z } from "zod";
 import { callStructured } from "../llm/client.js";
+import { checkAiCancellation } from "../llm/aiWork.js";
 import { loadPrompt } from "../llm/prompts.js";
-import { SceneBreakdownResult } from "../schemas/llm.js";
+import { LLMScene } from "../schemas/llm.js";
 import { Character } from "../models/Character.js";
 import { Location } from "../models/Location.js";
 import { Episode } from "../models/Episode.js";
@@ -9,33 +11,42 @@ import { Scene } from "../models/Scene.js";
 import { Shot } from "../models/Shot.js";
 import { Job } from "../models/Job.js";
 import { Project } from "../models/Project.js";
-import { DRAMA_EP_SECONDS, DRAMA_MIN_CLIP_SECONDS, DRAMA_MAX_CLIP_SECONDS, isDramaClipDuration, minimumDramaSceneCount } from "../utils/shortDrama.js";
+import { DRAMA_EP_SECONDS, DRAMA_MIN_CLIP_SECONDS, DRAMA_MAX_CLIP_SECONDS } from "../utils/shortDrama.js";
 import { config } from "../config/index.js";
-import { DRAMA_CAMERA_ANGLES, distinctDramaAngles, isPortraitRatio } from "../utils/dramaCamera.js";
-import { dramaSpeechSeconds, isImmediateScriptedReply, scriptedDramaDialogue } from "../utils/dramaDialogue.js";
+import { dramaSpeechSeconds, hasScriptStoryContent, resolveScriptedSpeaker, scriptedDramaDialogue } from "../utils/dramaDialogue.js";
+import { allocateDramaSceneTime, dramaSceneTiming } from "../utils/dramaSceneTiming.js";
+import { hasExplicitTimeJump } from "./sceneCameraHandoff.js";
+
+const ClipTimingResult = z.object({
+  scenes: z.array(LLMScene.pick({
+    order: true, title: true, summary: true, locationName: true, locationId: true, timeOfDay: true,
+    characterNames: true, characterIds: true, fromParagraph: true, toParagraph: true,
+    estDurationSec: true, actionOnlyBeats: true,
+  })).min(1),
+});
+type ClipTiming = z.infer<typeof ClipTimingResult>["scenes"][number];
 
 function replaceIndexes(text: string, charMap: Map<string, string>, locMap: Map<string, string>): string {
   return text.replace(/(?:CHAR|LOC)_\d+/g, token => charMap.get(token) ?? locMap.get(token) ?? token);
 }
 
-export async function runSceneBreakdown(
+export async function planSceneBreakdown(
   projectId: string,
   episodeId: string,
-  jobId: string
-): Promise<void> {
+  jobId?: string,
+) {
   const episode = await Episode.findById(episodeId).lean();
   if (!episode) throw new Error(`Episode ${episodeId} not found`);
 
-  await Job.findByIdAndUpdate(jobId, { status: "running", progress: 0.1, statusMessage: "โหลดข้อมูล Bible…" });
+  if (jobId) await Job.findByIdAndUpdate(jobId, { status: "running", progress: 0.1, statusMessage: "โหลดข้อมูล Bible…" });
 
   const characters = await Character.find({ projectId, status: "approved" })
-    .select("name role outfits.name")
-    .lean<Array<{ _id: Types.ObjectId; name: string; role: string; outfits?: { name: string }[] }>>();
+    .select("name aliases role")
+    .lean<Array<{ _id: Types.ObjectId; name: string; aliases?: string[]; role: string }>>();
   const locations = await Location.find({ projectId, status: "approved" }).lean();
   const project = await Project.findById(projectId).lean();
   const configuredDuration = episode.targetDurationSec ?? project?.targetEpDurationSec ?? DRAMA_EP_SECONDS;
   const shortDrama = (project?.videoModel?.name ?? project?.styleGuide?.targetVideoModel ?? "minimax-h3") === "minimax-h3";
-  const aspectRatio = project?.styleGuide?.aspectRatio ?? (shortDrama ? "9:16" : "16:9");
   const targetEpDurationSec = shortDrama ? Math.round(configuredDuration) : configuredDuration;
   if (shortDrama && targetEpDurationSec < DRAMA_MIN_CLIP_SECONDS) {
     throw new Error(`เวลารวมของตอนต้องอย่างน้อย ${DRAMA_MIN_CLIP_SECONDS} วินาทีสำหรับ MiniMax H3`);
@@ -51,8 +62,7 @@ export async function runSceneBreakdown(
 
   const charList = characters.map((c, i) => {
     const label = useGemini ? `CHAR_${i + 1}` : c.name;
-    const wardrobe = shortDrama && c.outfits?.length ? ` | wardrobe: ${c.outfits.map(o => o.name).join(", ")}` : "";
-    return `- ${label} (${c.role})${wardrobe}`;
+    return `- ${label} (${c.role})`;
   }).join("\n");
 
   const locList = useGemini
@@ -68,19 +78,20 @@ export async function runSceneBreakdown(
   const locationField = useGemini ? `"locationId": "LOC_1"` : `"locationName": "ชื่อสถานที่จาก Bible"`;
   const charField = useGemini ? `"characterIds": ["CHAR_1", "CHAR_2"]` : `"characterNames": ["ชื่อตัวละคร"]`;
   const charNote = useGemini ? "use CHAR_N/LOC_N IDs only" : "ใช้ชื่อจริงจาก Bible";
-  const minimumScenes = minimumDramaSceneCount(targetEpDurationSec);
-  const scriptedDialogue = shortDrama ? scriptedDramaDialogue(Array.from(episode.paragraphs)) : [];
+  const allowedOverageSec = Math.min(3, Math.floor(targetEpDurationSec * 0.03));
+  const scriptedDialogue = shortDrama ? scriptedDramaDialogue(Array.from(episode.paragraphs)).map(line => ({
+    ...line, ...resolveScriptedSpeaker(line.speaker, characters),
+  })) : [];
   const dialogueInRange = (from: number, to: number) => scriptedDialogue.filter(line => line.idx >= from && line.idx <= to);
-
+  const storyParagraphs = episode.paragraphs.flatMap(({ idx, text }) =>
+    typeof idx === "number" && hasScriptStoryContent(text) ? [idx] : [],
+  ).sort((a, b) => a - b);
+  const storyParagraphIds = new Set(storyParagraphs);
   const userPrompt = `
 ## Target EP duration
 ${shortDrama
-  ? `${targetEpDurationSec} วินาทีพอดี คำนวณได้อย่างน้อย ${minimumScenes} ซีน เลือกจำนวนจริงตามเนื้อเรื่อง หนึ่งซีนสร้างหนึ่งคลิป ให้ estDurationSec ของทุกซีนเป็นจำนวนเต็ม ${DRAMA_MIN_CLIP_SECONDS}–${DRAMA_MAX_CLIP_SECONDS} วินาที และผลรวมตรงกับเวลาของตอน ส่ง entry, exit, openingAngle, closingAngle และ dialogueBudgetSec ทุกซีน มุมใช้ ${DRAMA_CAMERA_ANGLES.join(", ")} พร้อม supportingLocations สำหรับสถานที่รองที่เห็นจากสถานที่หลัก และ wardrobe โดยใช้ชื่อชุดจากรายการเมื่อกำหนดได้`
-  : `อย่างน้อย ${targetEpDurationSec} วินาที — รวม estDurationSec ทุก scene ต้องได้ถึงเป้าหมายนี้`}
-${isPortraitRatio(aspectRatio) ? `\nเฟรมแนวตั้ง ${aspectRatio} ให้ entry และ exit บอกว่าใครหรืออะไรเป็นจุดสนใจ และวางคนที่เหลื่อมกันตามความลึกเมื่อมีบทโต้ตอบ จัดมุมรอยต่อให้ยังอ่านสายตาและการเคลื่อนไหวได้ในเฟรมแคบ` : ""}
-${project?.genre ? `
-## Drama genre
-${JSON.stringify(project.genre)} — ใช้กำกับอารมณ์และจังหวะของซีนตามเหตุการณ์ในต้นฉบับ` : ""}
+  ? `จัดเวลาให้ใกล้ ${targetEpDurationSec} วินาทีตามเนื้อหาที่มี คลิปละ ${DRAMA_MIN_CLIP_SECONDS}–${DRAMA_MAX_CLIP_SECONDS} วินาที ระบบคำนวณเวลาพูดจากบทต้นฉบับ ให้ประเมินเฉพาะเวลาการกระทำเดิมที่จำเป็นต้องเกิดนอกช่วงพูด`
+  : `เวลาเป้าหมาย ${targetEpDurationSec} วินาที ประเมินเวลาตามเนื้อหาที่มี`}
 
 ## Characters in Bible (${charNote})
 ${charList || "(none)"}
@@ -91,9 +102,12 @@ ${locList || "(none)"}
 ## Novel text EP ${episode.number}
 ${novelText}
 
+Use timeOfDay only if the script states or clearly establishes it. Return an empty string when the time of day is unspecified.
+
 ${scriptedDialogue.length ? `## Estimated speaking time for labelled dialogue
-${scriptedDialogue.map(line => `[${line.idx}] ~${dramaSpeechSeconds([line]).toFixed(1)}s`).join("\n")}
-Assign every labelled dialogue paragraph once, in source order, with its complete words. If the previous scene has enough time for the next speaker's immediate reply, end that scene on the reply and start the next scene on what happens because of it. Use the speaking estimates before allocating visual action.` : ""}
+${scriptedDialogue.map(({ idx, speaker, audioSource, lineTh }) =>
+    `[${idx}] ${useGemini ? charIndexMap.get(speaker) ?? speaker : speaker}${audioSource ? ` (${audioSource})` : ""} ~${dramaSpeechSeconds([{ lineTh }]).toFixed(1)}s`).join("\n")}
+Assign every labelled dialogue paragraph once, in source order, with its complete words. Keep immediate replies together when they fit. A phone or offscreen speaker still needs time to speak and belongs in the scene cast as a voice.` : ""}
 
 ## Return JSON (ตัวอย่างโครงสร้างของหนึ่งรายการ):
 \`\`\`json
@@ -104,130 +118,113 @@ Assign every labelled dialogue paragraph once, in source order, with its complet
       "title": "ชื่อฉากภาษาไทย",
       "summary": "สรุปสั้นๆ ภาษาไทย",
       ${locationField},
-      "timeOfDay": "เช้า|กลางวัน|เย็น|กลางคืน",
-      "mood": "อารมณ์ของฉาก",
+      "timeOfDay": "",
       ${charField},
       "fromParagraph": 0,
       "toParagraph": 5,
-      "estDurationSec": ${shortDrama ? 12 : 45}${shortDrama ? ', "entry": "สภาพเปิด", "exit": "สภาพจบ", "continuesPrevious": false, "openingAngle": "side-profile", "closingAngle": "frontal", "dialoguePurpose": "ข้อมูลหรือการตัดสินใจเดียวที่คำพูดขยับ หรือสตริงว่างสำหรับซีนภาพล้วน", "dialogueBudgetSec": 3, "supportingLocations": [], "wardrobe": {}' : ""}
+      ${shortDrama ? '"actionOnlyBeats": [{ "paragraph": 2, "action": "โทรศัพท์สั่นก่อนยกขึ้นรับ", "seconds": 1.2 }]' : '"estDurationSec": 45'}
     }
   ]
 }
 \`\`\`
 `.trim();
 
-  await Job.findByIdAndUpdate(jobId, { progress: 0.3, statusMessage: "AI กำลังวิเคราะห์และแบ่งฉาก…" });
+  if (jobId) await Job.findByIdAndUpdate(jobId, { progress: 0.3, statusMessage: "AI กำลังวิเคราะห์และแบ่งฉาก…" });
 
   const locMap = new Map(locations.map((l) => [l.name, l._id]));
   const charMap = new Map(characters.map((c) => [c.name, c._id]));
-  const outfitNames = new Map(characters.map(c => [c.name, new Set((c.outfits ?? []).map(o => o.name))]));
   const paragraphIds = new Set(episode.paragraphs.map(p => p.idx));
-  const schema = shortDrama ? SceneBreakdownResult.superRefine(({ scenes }, ctx) => {
-    if (!scenes.some(scene => scene.dialoguePurpose)) {
-      ctx.addIssue({ code: "custom", path: ["scenes"], message:
-        "Plan meaningful spoken dialogue in at least one scene. Set dialoguePurpose for that scene and include its speaker in the approved cast." });
-    }
-    if (scenes.length < minimumScenes || scenes.some(scene => !isDramaClipDuration(scene.estDurationSec))) {
-      ctx.addIssue({ code: "custom", path: ["scenes"], message:
-        `For a ${targetEpDurationSec}s episode, return at least ${minimumScenes} scenes, each ${DRAMA_MIN_CLIP_SECONDS}–${DRAMA_MAX_CLIP_SECONDS} whole seconds. Split longer beats into consecutive scenes.` });
-    }
-    const duration = scenes.reduce((sum, scene) => sum + scene.estDurationSec, 0);
-    if (duration !== targetEpDurationSec) {
-      ctx.addIssue({ code: "custom", path: ["scenes"], message:
-        `The scene durations total ${duration} seconds. Adjust the scene budgets to total exactly ${targetEpDurationSec} seconds.` });
-    }
-    const claimedDialogueParagraphs = new Set<number>();
-    scenes.forEach((scene, index) => {
+  const actionSeconds = (clip: ClipTiming) => clip.actionOnlyBeats?.reduce((sum, beat) => sum + beat.seconds, 0) ?? 0;
+  const timeClip = (clip: ClipTiming) => dramaSceneTiming(
+    dramaSpeechSeconds(dialogueInRange(clip.fromParagraph, clip.toParagraph)), actionSeconds(clip),
+  );
+  const schema = shortDrama ? ClipTimingResult.superRefine(({ scenes }, ctx) => {
+    const timings = scenes.map(timeClip);
+    const allocation = allocateDramaSceneTime(timings, targetEpDurationSec, allowedOverageSec);
+    const covered = new Set<number>();
+    scenes.forEach((clip, index) => {
       const previous = scenes[index - 1];
-      if (!scene.openingAngle || !scene.closingAngle ||
-          (previous?.closingAngle && !distinctDramaAngles(previous.closingAngle, scene.openingAngle))) {
-        ctx.addIssue({ code: "custom", path: ["scenes", index, "openingAngle"], message:
-          `Supply openingAngle and closingAngle. The opener must clearly differ from the previous closer (${previous?.closingAngle ?? "none"}). A closer crop, new lens or slight pivot is the same setup.` });
-      }
-      const budget = scene.dialogueBudgetSec;
-      const sourceDialogue = dialogueInRange(scene.fromParagraph, scene.toParagraph);
-      const minimumSpeech = dramaSpeechSeconds(sourceDialogue);
-      if (sourceDialogue.length && (!scene.dialoguePurpose || minimumSpeech > scene.estDurationSec ||
-          sourceDialogue.some(line => claimedDialogueParagraphs.has(line.idx)))) {
-        ctx.addIssue({ code: "custom", path: ["scenes", index], message:
-          `The dialogue in this paragraph range needs about ${minimumSpeech.toFixed(1)}s. Assign it once, give it enough scene time, and describe its purpose.` });
-      }
-      if (previous && scene.fromParagraph < previous.fromParagraph) {
+      const locRef = clip.locationId || clip.locationName;
+      const location = locReverseMap.get(locRef) ?? locRef;
+      const cast = (clip.characterIds.length ? clip.characterIds : clip.characterNames).map(ref => charReverseMap.get(ref) ?? ref);
+      const sourceDialogue = dialogueInRange(clip.fromParagraph, clip.toParagraph);
+      const indexes = storyParagraphs.filter(idx => idx >= clip.fromParagraph && idx <= clip.toParagraph);
+      if (clip.order !== index + 1 || !paragraphIds.has(clip.fromParagraph) || !paragraphIds.has(clip.toParagraph) ||
+          !indexes.length || indexes.some(idx => covered.has(idx)) || (previous && clip.fromParagraph < previous.fromParagraph)) {
         ctx.addIssue({ code: "custom", path: ["scenes", index, "fromParagraph"], message:
-          "Keep the source paragraphs in chronological order." });
+          "Assign each story paragraph once, in chronological order, using real paragraph indexes." });
+      }
+      indexes.forEach(idx => covered.add(idx));
+      if ((location && !locMap.has(location)) || cast.some(name => !charMap.has(name)) ||
+          sourceDialogue.some(line => charMap.has(line.speaker) && !cast.includes(line.speaker))) {
+        ctx.addIssue({ code: "custom", path: ["scenes", index], message:
+          "Use the location and characters named in the source and approved in the Bible. Include all scripted speakers." });
+      }
+      if (clip.actionOnlyBeats?.some(beat => beat.paragraph < clip.fromParagraph || beat.paragraph > clip.toParagraph ||
+          !storyParagraphIds.has(beat.paragraph)) || timings[index].occupiedSec === 0) {
+        ctx.addIssue({ code: "custom", path: ["scenes", index, "actionOnlyBeats"], message:
+          "Estimate the necessary standalone action from the assigned source paragraphs. Each clip needs original speech or action." });
+      }
+      if (timings[index].minimumSec > DRAMA_MAX_CLIP_SECONDS) {
+        ctx.addIssue({ code: "custom", path: ["scenes", index, "toParagraph"], message:
+          `These source paragraphs need ${timings[index].occupiedSec}s. Split at a complete line or action to fit ${DRAMA_MAX_CLIP_SECONDS}s.` });
       }
       const reply = sourceDialogue[0];
-      if (previous && reply && scene.fromParagraph === reply.idx && previous.toParagraph === reply.idx - 1) {
-        const earlierDialogue = dialogueInRange(previous.fromParagraph, previous.toParagraph);
-        const priorLine = earlierDialogue.at(-1);
-        const replyParagraph = sourceDialogue.filter(line => line.idx === reply.idx);
-        const hasNextBeat = episode.paragraphs.some(({ idx, text }) =>
-          typeof idx === "number" && idx > reply.idx && idx <= scene.toParagraph && !!text?.trim() && !text.trimStart().startsWith("#"));
-        if (priorLine && hasNextBeat && isImmediateScriptedReply(priorLine, reply) &&
-            dramaSpeechSeconds([...earlierDialogue, ...replyParagraph]) <= previous.estDurationSec) {
+      const priorLine = previous && dialogueInRange(previous.fromParagraph, previous.toParagraph).at(-1);
+      const priorLocation = previous && (previous.locationId || previous.locationName);
+      if (reply && priorLine && location === (locReverseMap.get(priorLocation ?? "") ?? priorLocation) &&
+          clip.timeOfDay.trim().toLowerCase() === previous.timeOfDay.trim().toLowerCase() &&
+          reply.idx === indexes[0] && !storyParagraphs.some(idx => idx > priorLine.idx && idx < reply.idx)) {
+        const replyActionSec = clip.actionOnlyBeats?.filter(beat => beat.paragraph === reply.idx)
+          .reduce((sum, beat) => sum + beat.seconds, 0) ?? 0;
+        const together = dramaSceneTiming(dramaSpeechSeconds([...dialogueInRange(previous.fromParagraph, previous.toParagraph),
+          ...sourceDialogue.filter(line => line.idx === reply.idx)]), actionSeconds(previous) + replyActionSec);
+        const rest = dramaSceneTiming(dramaSpeechSeconds(sourceDialogue.filter(line => line.idx > reply.idx)), actionSeconds(clip) - replyActionSec);
+        const rebalanced = [...timings];
+        rebalanced.splice(index - 1, 2, together, ...(rest.occupiedSec > 0 ? [rest] : []));
+        const total = allocation.durationSec ?? targetEpDurationSec;
+        if (allocateDramaSceneTime(rebalanced, total).durationSec === total) {
           ctx.addIssue({ code: "custom", path: ["scenes", index, "fromParagraph"], message:
-            `The immediate reply in paragraph ${reply.idx} fits the preceding scene. Keep the two turns together and open this scene on the next action or line.` });
+            `The immediate continuation in paragraph ${reply.idx} fits the preceding clip. Keep that exchange together.` });
         }
       }
-      sourceDialogue.forEach(line => claimedDialogueParagraphs.add(line.idx));
-      if (!sourceDialogue.length && (budget === undefined || (scene.dialoguePurpose ? budget < 1 || budget > scene.estDurationSec : budget !== 0))) {
-        ctx.addIssue({ code: "custom", path: ["scenes", index, "dialogueBudgetSec"], message:
-          "Budget only the seconds needed for the essential spoken beat, from 1s to the scene duration, or 0 for a silent scene." });
-      }
-      const locRef = scene.locationId || scene.locationName;
-      const charRefs = scene.characterIds.length ? scene.characterIds : scene.characterNames;
-      const castNames = charRefs.map(ref => charReverseMap.get(ref) ?? ref);
-      const missingSpeakers = [...new Set(sourceDialogue.map(line => line.speaker))]
-        .filter(name => charMap.has(name) && !castNames.includes(name));
-      if (missingSpeakers.length) {
-        ctx.addIssue({ code: "custom", path: ["scenes", index, "characterNames"], message:
-          `Include the scripted speakers in this scene's cast: ${missingSpeakers.join(", ")}.` });
-      }
-      if (scene.dialoguePurpose && !charRefs.length) {
-        ctx.addIssue({ code: "custom", path: ["scenes", index, "dialoguePurpose"], message:
-          "A scene with spoken dialogue needs at least one character in its cast." });
-      }
-      if (scene.order !== index + 1 || !scene.entry || !scene.exit ||
-          !locMap.has(locReverseMap.get(locRef) ?? locRef) ||
-          charRefs.some(ref => !charMap.has(charReverseMap.get(ref) ?? ref)) ||
-          scene.supportingLocations.some(ref => !locMap.has(locReverseMap.get(ref) ?? ref)) ||
-          Object.entries(scene.wardrobe).some(([ref, outfit]) => {
-            const name = charReverseMap.get(ref) ?? ref;
-            return !charRefs.some(char => (charReverseMap.get(char) ?? char) === name) || !outfitNames.get(name)?.has(outfit);
-          }) ||
-          new Set(charRefs).size + new Set([locRef, ...scene.supportingLocations]).size > (project?.videoModel?.maxRefImages ?? 9) ||
-          !paragraphIds.has(scene.fromParagraph) || !paragraphIds.has(scene.toParagraph) ||
-          scene.fromParagraph > scene.toParagraph) {
-        ctx.addIssue({ code: "custom", path: ["scenes", index], message: "Check scene order, entry/exit, Bible references and original paragraph indexes." });
-      }
     });
-    const omitted = [...new Set(scriptedDialogue.map(line => line.idx))].filter(idx => !claimedDialogueParagraphs.has(idx));
-    if (omitted.length) {
+    const omittedDialogue = [...new Set(scriptedDialogue.map(line => line.idx))].filter(idx => !covered.has(idx));
+    const omittedAction = storyParagraphs.filter(idx => !covered.has(idx) && !omittedDialogue.includes(idx));
+    if (omittedDialogue.length) ctx.addIssue({ code: "custom", path: ["scenes"], message:
+      `Include the scripted dialogue in paragraphs ${omittedDialogue.join(", ")}.` });
+    if (omittedAction.length) ctx.addIssue({ code: "custom", path: ["scenes"], message:
+      `Include the source action in paragraphs ${omittedAction.join(", ")}.` });
+    if (!allocation.durations && timings.every(timing => timing.minimumSec <= timing.maximumSec)) {
       ctx.addIssue({ code: "custom", path: ["scenes"], message:
-        `Include the scripted dialogue in paragraphs ${omitted.join(", ")}. Give it enough speaking time and assign each paragraph once.` });
+        `The target is ${targetEpDurationSec}s and these beats need at least ${allocation.minimumSec}s. Try grouping consecutive source beats where they fit.` });
     }
-  }) : SceneBreakdownResult;
+  }).transform(({ scenes }) => {
+    const { durations } = allocateDramaSceneTime(scenes.map(timeClip), targetEpDurationSec, allowedOverageSec);
+    return { scenes: scenes.map((clip, index) => ({ ...clip, estDurationSec: durations![index] })) };
+  }) : ClipTimingResult;
+
   const { data, tokens } = await callStructured({
     system: loadPrompt(shortDrama ? "s2-short-drama.txt" : "s2-scenes.txt"),
     user: userPrompt,
     schema,
     temperature: 0.1,
-    maxTokens: 32000,
   });
+  return { data, tokens, episode, shortDrama, targetEpDurationSec, useGemini, charReverseMap, locReverseMap, locMap, charMap, scriptedDialogue };
+}
+
+export async function runSceneBreakdown(projectId: string, episodeId: string, jobId: string): Promise<void> {
+  const { data, tokens, episode, shortDrama, targetEpDurationSec, useGemini, charReverseMap, locReverseMap,
+    locMap, charMap, scriptedDialogue } = await planSceneBreakdown(projectId, episodeId, jobId);
+  const dialogueInRange = (from: number, to: number) => scriptedDialogue.filter(line => line.idx >= from && line.idx <= to);
 
   await Job.findByIdAndUpdate(jobId, { progress: 0.6, statusMessage: `บันทึก ${data.scenes.length} ฉากลงฐานข้อมูล…`, "tokens.in": tokens.in, "tokens.out": tokens.out });
 
-  // enforce minimum EP duration — scale up estDurationSec ถ้ารวมไม่ถึง target
-  const totalEst = data.scenes.reduce((s, sc) => s + sc.estDurationSec, 0);
-  if (!shortDrama && totalEst < targetEpDurationSec) {
-    const scale = targetEpDurationSec / totalEst;
-    data.scenes.forEach(sc => {
-      sc.estDurationSec = Math.round(sc.estDurationSec * scale);
-    });
-  }
+  const totalEst = data.scenes.reduce((seconds, clip) => seconds + clip.estDurationSec, 0);
 
   // reset S2/S3/S4 ของ EP นี้ก่อนสร้างใหม่
   const oldScenes = await Scene.find({ episodeId }).select("_id").lean();
+  checkAiCancellation();
   const oldSceneIds = oldScenes.map(s => s._id);
   if (oldSceneIds.length > 0) {
     await Shot.deleteMany({ sceneId: { $in: oldSceneIds } });
@@ -247,6 +244,12 @@ Assign every labelled dialogue paragraph once, in source order, with its complet
     const characterIds = rawCharRefs
       .map(ref => charMap.get(charReverseMap.get(ref) ?? ref))
       .filter(Boolean);
+    const openingParagraphs = episode.paragraphs.filter(p => typeof p.idx === "number" && p.idx >= s.fromParagraph && p.idx <= s.toParagraph);
+    const firstStory = openingParagraphs.find(p => hasScriptStoryContent(p.text));
+    const openingText = [openingParagraphs[0], firstStory].flatMap(p => {
+      const line = p?.text?.trim().split(/\r?\n/u, 1)[0];
+      return line && !scriptedDramaDialogue([{ idx: p?.idx, text: line }]).length ? [line] : [];
+    }).join("\n");
 
     await Scene.create({
       projectId,
@@ -257,27 +260,14 @@ Assign every labelled dialogue paragraph once, in source order, with its complet
       summary: useGemini ? replaceIndexes(s.summary, charReverseMap, locReverseMap) : s.summary,
       locationId,
       timeOfDay: s.timeOfDay,
-      mood: s.mood,
       characterIds: [...new Set(characterIds)],
       sourceRange: { fromParagraph: s.fromParagraph, toParagraph: s.toParagraph },
       estDurationSec: s.estDurationSec,
       dramaBeat: shortDrama ? {
-        entry: replaceIndexes(s.entry, charReverseMap, locReverseMap),
-        exit: replaceIndexes(s.exit, charReverseMap, locReverseMap),
-        continuesPrevious: s.continuesPrevious,
-        dialoguePurpose: replaceIndexes(s.dialoguePurpose, charReverseMap, locReverseMap),
-        dialogueBudgetSec: dialogueInRange(s.fromParagraph, s.toParagraph).length
-          ? Math.ceil(dramaSpeechSeconds(dialogueInRange(s.fromParagraph, s.toParagraph)) * 10) / 10
-          : s.dialogueBudgetSec,
-        openingAngle: s.openingAngle,
-        closingAngle: s.closingAngle,
+        timingOnly: true,
+        ...(hasExplicitTimeJump(openingText) && { sourceTimeJump: true }),
+        dialogueBudgetSec: Math.ceil(dramaSpeechSeconds(dialogueInRange(s.fromParagraph, s.toParagraph)) * 10 - 1e-8) / 10 || 0,
         clipDurationsSec: [s.estDurationSec],
-        supportingLocationIds: [...new Set(s.supportingLocations.map(ref => locReverseMap.get(ref) ?? ref))]
-          .filter(name => name !== locName).map(name => locMap.get(name)),
-        wardrobe: Object.entries(s.wardrobe).map(([ref, outfit]) => ({
-          characterId: charMap.get(charReverseMap.get(ref) ?? ref),
-          outfit,
-        })),
       } : undefined,
       status: "draft",
       clips: [],
@@ -289,6 +279,9 @@ Assign every labelled dialogue paragraph once, in source order, with its complet
   await Job.findByIdAndUpdate(jobId, {
     status: "succeeded",
     progress: 1,
+    statusMessage: shortDrama && totalEst !== targetEpDurationSec
+      ? `แบ่งได้ ${totalEst} วินาทีตามบท จากเป้าหมาย ${targetEpDurationSec} วินาที`
+      : null,
     "tokens.in": tokens.in,
     "tokens.out": tokens.out,
     finishedAt: new Date(),

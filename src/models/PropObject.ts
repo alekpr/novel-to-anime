@@ -3,6 +3,9 @@ import { Schema, model, Types } from "mongoose";
 const propObjectSchema = new Schema({
   projectId: { type: Types.ObjectId, ref: "Project", required: true },
   name: { type: String, required: true },
+  manualEntry: { type: Boolean, default: false },
+  referenceOnly: { type: Boolean, default: false },
+  factionName: String,
   aliases: [String],
   category: {
     type: String,

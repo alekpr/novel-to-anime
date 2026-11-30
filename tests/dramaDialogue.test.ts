@@ -1,7 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { countDramaDialogue, dramaSpeechSeconds, isSpokenLine, matchScriptedDramaDialogue, scriptedDramaDialogue } from "../src/utils/dramaDialogue.js";
+import { countDramaDialogue, dramaSpeechSeconds, hasScriptStoryContent, isSpokenLine, matchScriptedDramaDialogue, resolveScriptedSpeaker, scriptedDramaDialogue, splitMergedDramaDialogue } from "../src/utils/dramaDialogue.js";
 
 describe("short drama dialogue", () => {
+  it("resolves a short scripted role or alias only when it identifies one approved character", () => {
+    expect(resolveScriptedSpeaker("เพื่อน", ["เฟิร์น", "เพื่อนเฟิร์น"])).toEqual({ speaker: "เพื่อนเฟิร์น" });
+    expect(resolveScriptedSpeaker("เพื่อน", ["เพื่อนเฟิร์น", "เพื่อนวิน"])).toEqual({ speaker: "เพื่อน" });
+    expect(resolveScriptedSpeaker("คนขับ", [{ name: "ธนา", aliases: ["คนขับ"] }, "เฟิร์น"])).toEqual({ speaker: "ธนา" });
+  });
+  it("restores each required entry when the model joins exact lines from the same speaker", () => {
+    const planned = [
+      { speaker: "วิน", lineTh: "คุณลุงครับ! ได้ยินผมไหมครับ!", source: "original" },
+      { speaker: "วิน", lineTh: "ฟ้าครับ ช่วยดูคุณลุงที", source: "generated" },
+    ] as const;
+    const merged = { speaker: "วิน", lineTh: planned.map(line => line.lineTh).join(" ") };
+    expect(splitMergedDramaDialogue(planned, merged)).toEqual(planned);
+    expect(splitMergedDramaDialogue(planned, { ...merged, lineTh: merged.lineTh.replace("คุณลุงที", "คุณลุงก่อน") })).toBeUndefined();
+    expect(splitMergedDramaDialogue([planned[0], { ...planned[1], audioSource: "phone" }], merged)).toBeUndefined();
+    expect(splitMergedDramaDialogue([...planned, ...planned], merged)).toBeUndefined();
+  });
   it("recognizes words and ignores ellipses, pauses, and empty text", () => {
     expect(isSpokenLine("เธอไม่ต้องรอฉัน")).toBe(true);
     expect(isSpokenLine("… !")).toBe(false);
@@ -27,6 +43,18 @@ describe("short drama dialogue", () => {
     expect(dramaSpeechSeconds([{ lineTh: "..." }])).toBe(0);
   });
 
+  it("resolves a scripted phone voice to its approved character and counts it without an on-camera appearance", () => {
+    expect(resolveScriptedSpeaker("ลูกน้อง (ในสาย)", ["นนท์", "ลูกน้องของนนท์"]))
+      .toEqual({ speaker: "ลูกน้องของนนท์", audioSource: "phone" });
+    expect(resolveScriptedSpeaker("ลูกน้อง (ในสาย)", ["ลูกน้องของนนท์", "ลูกน้องของพ่อ"]))
+      .toEqual({ speaker: "ลูกน้อง", audioSource: "phone" });
+    const dialogue = [
+      { speakerId: "caller", lineTh: "เจอแล้วครับ", audioSource: "phone", reviewed: true },
+      { speakerId: "unmarked", lineTh: "เดี๋ยวไป", reviewed: true },
+    ];
+    expect(countDramaDialogue([{ characterIds: ["listener"], dialogue }], true)).toBe(1);
+  });
+
   it("requires the complete accusation after the father's question", () => {
     const source = scriptedDramaDialogue([
       { idx: 12, text: "ประตูร้านเปิดแรง" },
@@ -50,5 +78,12 @@ describe("short drama dialogue", () => {
       { idx: 39, text: "**จบตอน:** ค้างใบหน้าพ่อที่เริ่มสั่นไหว ตัดดำ" },
       { idx: 40, text: "**Time of day:** Afternoon\n**Mood:** Tense" },
     ])).toEqual([{ idx: 13, speaker: "พ่อ", lineTh: "เฟิร์นอยู่ไหน!" }]);
+  });
+
+  it("recognizes the filmed action in an episode ending and ignores editorial markers", () => {
+    expect(hasScriptStoryContent("**จบตอน:** พ่อหายใจติดขัด มือจับขอบเคาน์เตอร์")).toBe(true);
+    expect(hasScriptStoryContent("**End of episode:** Fade to black.")).toBe(false);
+    expect(hasScriptStoryContent("**จบตอน:** ตัดดำ")).toBe(false);
+    expect(hasScriptStoryContent("---")).toBe(false);
   });
 });

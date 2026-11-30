@@ -9,6 +9,7 @@ import { GenerationTask } from "../models/GenerationTask.js";
 import { Job } from "../models/Job.js";
 import { Location } from "../models/Location.js";
 import { Project } from "../models/Project.js";
+import { PropObject } from "../models/PropObject.js";
 import { Scene } from "../models/Scene.js";
 import { Shot } from "../models/Shot.js";
 import { Workflow } from "../models/Workflow.js";
@@ -97,6 +98,7 @@ export async function deleteProjectData(projectId: Types.ObjectId): Promise<void
     await Workflow.deleteMany({ projectId });
     await Character.deleteMany({ projectId });
     await Location.deleteMany({ projectId });
+    await PropObject.deleteMany({ projectId });
     await Scene.deleteMany(sceneFilter);
     await Episode.deleteMany({ projectId });
     await Project.deleteOne({ _id: projectId });

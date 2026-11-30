@@ -1,7 +1,11 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
+import { useState } from 'react'
+import { ThemeSwitcher } from '../../components/ThemeSwitcher'
 import api from '../../lib/api'
-import { aiProviderName, useAppSettings } from '../../hooks/useAppSettings'
+import { setAppearance, useAppearance } from '../../lib/appearance'
+import type { Appearance } from '../../lib/appearance'
+import { aiProviderName, appSettingsKey, useAppSettings } from '../../hooks/useAppSettings'
 
 interface HealthData {
   status: string
@@ -15,12 +19,24 @@ function StatusDot({ ok }: { ok: boolean }) {
 }
 
 export function SettingsPage() {
+  const qc = useQueryClient()
+  const appearance = useAppearance()
+  const [modelDraft, setModelDraft] = useState<string>()
   const { data: health, isLoading: healthLoading, refetch } = useQuery<HealthData>({
     queryKey: ['health'],
     queryFn: () => api.get('/health').then(r => r.data),
     refetchInterval: 30_000,
   })
   const { data: settings } = useAppSettings()
+  const model = modelDraft ?? settings?.llmModel
+  const modelChanged = model !== settings?.llmModel
+  const saveModel = useMutation({
+    mutationFn: (model: string) => api.put<{ llmModel: string }>('/settings/llm', { model }).then(r => r.data),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: appSettingsKey })
+      setModelDraft(undefined)
+    },
+  })
   const llmTest = useMutation({
     mutationFn: async () => {
       try {
@@ -38,7 +54,18 @@ export function SettingsPage() {
         <div className="flex items-center gap-3">
           <a href="/" className="text-blue-600 hover:underline text-sm">◀ กลับ</a>
           <h1 className="text-xl font-semibold">Settings & Health</h1>
+          <div className="ml-auto"><ThemeSwitcher /></div>
         </div>
+
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-5">
+          <h2 className="font-medium"><label htmlFor="appearance">ธีมแอป</label></h2>
+          <select id="appearance" value={appearance} onChange={event => setAppearance(event.target.value as Appearance)}
+            className="rounded border bg-white px-3 py-1.5 text-sm">
+            <option value="system">ตามระบบ</option>
+            <option value="light">สว่าง</option>
+            <option value="dark">มืด</option>
+          </select>
+        </section>
 
         {/* Health */}
         <div className="bg-white border rounded-xl p-5 space-y-3">
@@ -76,10 +103,32 @@ export function SettingsPage() {
                 <span className="text-gray-500">AI ทุกโปรเจกต์</span>
                 <span className="font-medium">{aiProviderName(settings.llmProvider)}</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-gray-500">LLM Model</span>
-                <span className="font-mono">{settings.llmModel}</span>
-              </div>
+              <form className="flex flex-wrap items-center justify-between gap-2" onSubmit={event => {
+                event.preventDefault()
+                if (model && modelChanged && !saveModel.isPending) {
+                  llmTest.reset()
+                  saveModel.mutate(model)
+                }
+              }}>
+                <label htmlFor="llm-model" className="text-gray-500">LLM Model</label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select id="llm-model" value={model} disabled={saveModel.isPending || llmTest.isPending}
+                    onChange={event => {
+                      setModelDraft(event.target.value)
+                      saveModel.reset()
+                      llmTest.reset()
+                    }}
+                    className="rounded border bg-white px-2 py-1.5 font-mono">
+                    {settings.llmModelOptions.map(option => <option key={option} value={option}>{option}</option>)}
+                  </select>
+                  <button type="submit" disabled={!modelChanged || saveModel.isPending || llmTest.isPending}
+                    className="rounded bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white disabled:opacity-40">
+                    {saveModel.isPending ? 'กำลังบันทึก…' : 'บันทึกโมเดล'}
+                  </button>
+                </div>
+                {saveModel.isSuccess && <p role="status" className="basis-full text-xs text-green-700">บันทึกโมเดลแล้ว</p>}
+                {saveModel.isError && <p role="alert" className="basis-full text-xs text-red-700">{saveModel.error.message}</p>}
+              </form>
               <div className="flex justify-between">
                 <span className="text-gray-500">LLM Key</span>
                 <span>{settings.llmKeySet ? 'ตั้งค่าแล้ว' : '❌ ไม่ได้ตั้ง'}</span>
@@ -99,7 +148,7 @@ export function SettingsPage() {
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <button type="button" onClick={() => llmTest.mutate()}
-                disabled={!settings.llmKeySet || llmTest.isPending}
+                disabled={!settings.llmKeySet || llmTest.isPending || saveModel.isPending || modelChanged}
                 className="rounded border px-2.5 py-1.5 hover:bg-gray-50 disabled:opacity-40">
                 {llmTest.isPending ? 'กำลังทดสอบ…' : 'ทดสอบการเชื่อมต่อ AI'}
               </button>
@@ -107,7 +156,7 @@ export function SettingsPage() {
               {llmTest.isError && <span role="alert" className="text-red-700">{llmTest.error.message}</span>}
             </div>
             <p className="text-xs text-gray-400 pt-1">
-              แก้ไขค่าได้ที่ไฟล์ <code>.env</code> แล้ว restart server
+              ตั้งค่าผู้ให้บริการและ API Key ได้ในไฟล์ <code>.env</code> แล้ว restart server
             </p>
           </div>
         )}

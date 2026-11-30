@@ -31,7 +31,7 @@ vi.mock("../src/models/Scene.js", () => ({
   Scene: { find: findScenes, updateMany: markScenes },
 }));
 vi.mock("../src/queues/jobRunner.js", () => ({
-  queues: { prompts: { addAll: (tasks: (() => Promise<unknown>)[]) => Promise.all(tasks.map(task => task())) } },
+  queues: { prompts: { add: (task: () => Promise<unknown>) => task() } },
 }));
 vi.mock("../src/services/prompt.service.js", () => ({
   runPromptGeneration: generatePrompt,
@@ -113,6 +113,33 @@ describe("updating a prompt from an attached reference", () => {
       },
       $inc: { version: 1 },
     });
+  });
+
+  it("updates a merged character directly and marks old outfit prompts for regeneration separately", async () => {
+    const char = { _id: targetId, updatedAt, name: "เพื่อนเฟิร์น", singleImageReference: true, outfits: [{ name: "Work" }, { name: "Casual" }] };
+    const scene = { _id: "scene-2", episodeId: "episode-2", sceneCode: "EP05-S04" };
+    findCharacter.mockReturnValue({ lean: async () => char });
+    findScenes.mockReturnValue({ select: () => ({ lean: async () => [scene] }) });
+    const request = mockGemini({ appearance: "Long dark hair", wardrobe: "" });
+    const oldKeys = outfitImageKeys(char);
+    const key = characterImageKey(targetId);
+
+    const response = await submit(key);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ updated: true, promptUpdates: [
+      { sceneId: "scene-2", episodeId: "episode-2", sceneCode: "EP05-S04", needsRefresh: true },
+    ] });
+    expect(saveCharacter).toHaveBeenCalledWith({ _id: targetId, updatedAt }, {
+      $set: { appearanceBlock: "Long dark hair", referenceWardrobe: "", characterSheetPrompt: expect.stringContaining("Long dark hair") },
+      $inc: { version: 1 },
+    });
+    expect(findScenes).toHaveBeenCalledWith(expect.objectContaining({ $or: expect.arrayContaining([
+      { clips: { $elemMatch: { videoPrompt: /\S/, "referenceSlots.resourceKey": { $in: [key, ...oldKeys] } } } },
+    ]) }));
+    expect(markScenes).toHaveBeenCalledTimes(1);
+    expect(generatePrompt).not.toHaveBeenCalled();
+    expect((await submit(oldKeys[0])).statusCode).toBe(409);
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it("uses the reference location for both the video context and the 2×2 sheet", async () => {

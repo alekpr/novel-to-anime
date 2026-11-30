@@ -1,5 +1,6 @@
 import { Schema, model, Types } from "mongoose";
 import { DRAMA_CAMERA_ANGLES } from "../utils/dramaCamera.js";
+import { OFFSCREEN_AUDIO_SOURCES } from "../utils/dramaDialogue.js";
 
 const referencePictureSchema = new Schema({
   index: Number,
@@ -13,17 +14,24 @@ const clipSchema = new Schema({
   startOffsetSec: { type: Number, default: 0 },
   durationSec: Number,
   referencePictures: [referencePictureSchema],
-  referenceSlots: [{ _id: false, index: Number, name: String, role: String, resourceKey: String }],
+  referenceSlots: [{ _id: false, index: Number, name: String, role: String, resourceKey: String, shotOnly: Boolean }],
   speakerCharacterIds: { type: [Schema.Types.ObjectId], default: undefined },
+  audioReferenceSlots: { type: [{ _id: false, index: Number, characterId: String, subject: Number, name: String }], default: undefined },
   videoPrompt: { type: String, default: "" },
   promptVersion: { type: Number, default: 1 },
+  reviewedPromptVersion: Number,
   promptRevision: {
     type: new Schema({
+      kind: { type: String, enum: ["manual"] },
       comment: String,
       updatedAt: Date,
       sourceJobId: Types.ObjectId,
       sourceVideoCount: Number,
       sourcePromptVersion: Number,
+      shotNumber: Number,
+      shotNumbers: { type: [Number], default: undefined },
+      selectedReferences: { type: [{ _id: false, index: Number, name: String }], default: undefined },
+      changedLines: { type: [{ _id: false, kind: { type: String, enum: ["added", "removed"] }, text: String }], default: undefined },
     }, { _id: false }),
     default: undefined,
   },
@@ -47,20 +55,36 @@ const sceneSchema = new Schema({
   estDurationSec: Number,
   dramaBeat: {
     type: new Schema({
+      timingOnly: Boolean,
+      manualInsert: Boolean,
+      sourceTimeJump: Boolean,
       entry: String,
       exit: String,
       continuesPrevious: Boolean,
+      continuesPreviousEpisode: Boolean,
+      cutFromPrevious: {
+        type: new Schema({ kind: String, paragraph: Number, cue: String }, { _id: false }),
+        default: undefined,
+      },
+      actionOnlyBeats: { type: [{ _id: false, paragraph: Number, action: String, seconds: Number, overlapWithDialogueSec: Number }], default: undefined },
       dialoguePurpose: String,
       dialogueBudgetSec: Number,
+      dialogueFromShots: Boolean,
+      addedDialogue: { type: [{
+        _id: false, paragraph: Number, position: { type: String, enum: ["before", "after"] },
+        speakerName: String, lineTh: String, audioSource: { type: String, enum: OFFSCREEN_AUDIO_SOURCES },
+      }], default: undefined },
       openingAngle: { type: String, enum: DRAMA_CAMERA_ANGLES },
       closingAngle: { type: String, enum: DRAMA_CAMERA_ANGLES },
       clipDurationsSec: { type: [Number], default: undefined },
       supportingLocationIds: [{ type: Types.ObjectId, ref: "Location" }],
-      wardrobe: [{ _id: false, characterId: { type: Types.ObjectId, ref: "Character" }, outfit: String }],
+      wardrobe: [{ _id: false, characterId: { type: Types.ObjectId, ref: "Character" }, outfit: String, outfitKey: String }],
     }, { _id: false }),
     default: undefined,
   },
   shotsApproved: { type: Boolean, default: false },
+  generatedDialogueRemoved: { type: Boolean, default: false },
+  shotReferenceKeys: { type: [String], default: undefined },
   shotCount: { type: Number, default: 0 },
   totalDurationSec: { type: Number, default: 0 },
   videoPromptDraft: { type: Schema.Types.Mixed, default: null },

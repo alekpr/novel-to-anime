@@ -3,6 +3,7 @@ import { BrowserRouter, Route, Routes, useParams } from 'react-router-dom'
 import { Dashboard } from './features/projects/Dashboard'
 import { EpisodeWorkspace } from './features/episode/EpisodeWorkspace'
 import { SettingsPage } from './features/settings/SettingsPage'
+import { AiWorkControls } from './components/AiWorkControls'
 
 const qc = new QueryClient({ defaultOptions: { queries: { retry: 1, staleTime: 30_000 } } })
 
@@ -21,6 +22,7 @@ export default function App() {
           <Route path="/projects/:projectId/ep/new" element={<EpisodePage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Routes>
+        <AiWorkControls />
       </BrowserRouter>
     </QueryClientProvider>
   )

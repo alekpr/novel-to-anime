@@ -56,7 +56,7 @@ export async function exportEpisode(
   if (!episode) throw new Error("Episode not found");
 
   const [characters, locations, scenes] = await Promise.all([
-    Character.find({ projectId }).lean(),
+    Character.find({ projectId, status: { $ne: "merged" } }).lean(),
     Location.find({ projectId }).lean(),
     Scene.find({ episodeId }).sort({ order: 1 }).lean() as unknown as Promise<SceneDoc[]>,
   ]);

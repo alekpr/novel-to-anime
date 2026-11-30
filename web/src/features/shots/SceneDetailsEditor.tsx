@@ -1,0 +1,221 @@
+import { useMutation } from '@tanstack/react-query'
+import { useState } from 'react'
+import { MAX_REFERENCE_IMAGES } from '../../../../src/utils/videoClipInputs'
+import { DRAMA_MAX_CLIP_SECONDS, DRAMA_MIN_CLIP_SECONDS, isDramaClipDuration, shotTimeline } from '../../../../src/utils/shortDrama'
+import { wardrobeReferenceCharacterId } from '../../../../src/utils/sceneWardrobe'
+import { outfitImageKeys } from '../../../../src/utils/imageReferenceKeys'
+import { shotsApi, type Scene, type Shot } from '../../lib/api'
+import { inspectImageWorkspace } from '../images/imageResourceStore'
+import type { EpisodeImageResources } from '../images/useImageResources'
+import { readySceneReference, sceneReferenceCatalog, toggleSceneReference } from './sceneReferenceSelection'
+import { ShotDirectionSheet } from './ShotDirectionSheet'
+
+async function referenceSheet(projectId: string, choices: { resourceKey: string; name: string }[]) {
+  if (!choices.length) return
+  const { references } = await inspectImageWorkspace(projectId, choices.map(choice => choice.resourceKey))
+  const canvas = document.createElement('canvas')
+  const columns = Math.min(3, Math.ceil(Math.sqrt(choices.length)))
+  const tile = 500
+  canvas.width = columns * tile
+  canvas.height = Math.ceil(choices.length / columns) * tile
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('เตรียมภาพอ้างอิงไม่สำเร็จ')
+  context.fillStyle = '#ededed'
+  context.fillRect(0, 0, canvas.width, canvas.height)
+  for (const [index, choice] of choices.entries()) {
+    const ref = references[choice.resourceKey]
+    if (!readySceneReference(ref)) {
+      throw new Error('ตรวจไฟล์และกดอัปเดต Ref ของ ' + choice.name + ' ในขั้น 5 ก่อนส่ง')
+    }
+    const image = await createImageBitmap(ref.file).catch(() => { throw new Error('เปิดภาพ ' + choice.name + ' ไม่สำเร็จ') })
+    try {
+      const x = (index % columns) * tile
+      const y = Math.floor(index / columns) * tile
+      const scale = Math.min((tile - 12) / image.width, (tile - 50) / image.height)
+      const width = image.width * scale
+      const height = image.height * scale
+      context.drawImage(image, x + (tile - width) / 2, y + 44 + (tile - 50 - height) / 2, width, height)
+      context.fillStyle = '#101010'
+      context.font = 'bold 30px sans-serif'
+      context.fillText(String(index + 1), x + 12, y + 34)
+    } finally {
+      image.close()
+    }
+  }
+  const jpeg = canvas.toDataURL('image/jpeg', 0.82).split(',')[1]
+  if (!jpeg || jpeg.length > 2_000_000) throw new Error('ชุดภาพมีขนาดใหญ่เกินไป กรุณาเลือกภาพให้น้อยลง')
+  return { labels: choices.map(choice => choice.name), jpeg }
+}
+
+const referenceGroups = [
+  { role: 'character', title: 'ตัวละคร', color: 'border-blue-500 text-blue-800' },
+  { role: 'location', title: 'สถานที่', color: 'border-green-500 text-green-800' },
+  { role: 'prop', title: 'พร็อพ', color: 'border-amber-500 text-amber-800' },
+  { role: 'extra', title: 'ภาพอ้างอิงอื่น ๆ', color: 'border-violet-500 text-violet-800' },
+] as const
+
+const episodeLabel = (number: number) => `EP${String(number).padStart(2, '0')}`
+
+export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mutationKey, disabled, open, checked,
+  overrides, editedOutfitIds, onReferencesChanged, onClose, onUpdated }: {
+  scene: Scene
+  shots: Shot[]
+  episodeNumber?: number
+  resources: EpisodeImageResources
+  mutationKey: string[]
+  disabled: boolean
+  open: boolean
+  checked: string[]
+  overrides: ReadonlyMap<string, boolean>
+  editedOutfitIds: ReadonlySet<string>
+  onReferencesChanged: (overrides: ReadonlyMap<string, boolean>) => void
+  onClose: () => void
+  onUpdated: () => Promise<unknown>
+}) {
+  const [feedback, setFeedback] = useState('')
+  const [durationDraft, setDurationDraft] = useState('')
+  const [showAllReferences, setShowAllReferences] = useState(false)
+  const references = sceneReferenceCatalog(episodeNumber, scene, shots, resources)
+  const lockedWardrobe = new Set((scene.dramaBeat?.wardrobe ?? []).filter(choice => choice.outfitKey).map(choice => choice.characterId))
+  const shownReferences = showAllReferences ? references : references.filter(ref => ref.current)
+  const hiddenSelected = showAllReferences ? 0 : references.filter(ref => !ref.current && checked.includes(ref.resourceKey)).length
+  const suggest = useMutation({
+    mutationKey,
+    mutationFn: async ({ keys, text, durationSec }: { keys: string[]; text: string; durationSec?: number }) => {
+      const selected = keys.map(key => references.find(choice => choice.resourceKey === key))
+      if (selected.some(choice => !choice)) throw new Error('รายการภาพอ้างอิงเปลี่ยนไป กรุณาเลือกภาพอีกครั้ง')
+      const sheet = await referenceSheet(resources.projectId, selected.filter(choice => choice !== undefined))
+      return shotsApi.suggestSceneDetails(scene._id, text, keys, sheet, durationSec, [...editedOutfitIds])
+    },
+    onSuccess: onClose,
+  })
+  const save = useMutation({
+    mutationKey,
+    mutationFn: (revisionId: string) => shotsApi.applySceneDetails(scene._id, revisionId),
+    onSuccess: async () => { setDurationDraft(''); await onUpdated() },
+  })
+  const proposal = suggest.data
+  const durationSec = durationDraft === '' ? undefined : Number(durationDraft)
+  const validDuration = durationSec === undefined || isDramaClipDuration(durationSec)
+  const busy = disabled || suggest.isPending || save.isPending
+  if (!open && !proposal) return null
+
+  return (
+    <>
+      {open && (
+        <section aria-label="แก้ไขทั้งซีน" className="space-y-3 rounded border border-violet-200 p-4">
+          <label className="block space-y-1">
+            <span className="text-sm font-medium">อยากให้ทั้งซีนออกมาอย่างไร</span>
+            <textarea className="w-full rounded border px-2 py-1.5 text-sm" rows={3} maxLength={2400}
+              value={feedback} disabled={busy} onChange={event => setFeedback(event.target.value)}
+              placeholder={'เช่น Shot1 เปิดที่หน้าประตู\nShot2 ตัดใกล้ที่มือ\nShot3 ให้ตัวละครพูดว่า “ไปกันเถอะ”'} autoFocus />
+          </label>
+          {!!scene.dramaBeat && (
+            <label className="flex flex-wrap items-center gap-2 text-sm">
+              <span>เวลารวมที่ต้องการ (วินาที)</span>
+              <input type="number" value={durationDraft} onChange={event => setDurationDraft(event.target.value)}
+                disabled={busy} min={DRAMA_MIN_CLIP_SECONDS} max={DRAMA_MAX_CLIP_SECONDS} step={1}
+                placeholder="อัตโนมัติ" className="w-24 rounded border px-2 py-1" />
+              <span className="text-gray-500">เว้นว่างให้ AI จัดเวลาตามคำขอ · เดิม {scene.estDurationSec} วิ</span>
+            </label>
+          )}
+          <fieldset disabled={busy} className="space-y-2 rounded-lg border p-3">
+            <legend className="px-1 text-sm font-medium">ภาพอ้างอิงสำหรับ AI ({checked.length}/{MAX_REFERENCE_IMAGES})</legend>
+            <button type="button" role="switch" aria-checked={showAllReferences} aria-label="แสดงภาพอ้างอิงทุก EP"
+              onClick={() => setShowAllReferences(current => !current)}
+              className="inline-flex items-center gap-1 rounded-lg border bg-gray-50 p-1 text-xs font-medium">
+              <span className={`rounded-md px-3 py-1.5 ${showAllReferences ? 'text-gray-500' : 'bg-blue-700 text-white'}`}>
+                เฉพาะ {episodeNumber === undefined ? 'EP นี้' : episodeLabel(episodeNumber)}
+              </span>
+              <span className={`rounded-md px-3 py-1.5 ${showAllReferences ? 'bg-blue-700 text-white' : 'text-gray-500'}`}>ทั้งหมด</span>
+            </button>
+            {hiddenSelected > 0 && <p className="text-xs text-gray-600" role="status">ยังเลือกภาพจาก EP อื่นอยู่ {hiddenSelected} รูป กด “ทั้งหมด” เพื่อดูหรือยกเลิก</p>}
+            {resources.isLoading && <p className="text-sm text-gray-500">กำลังโหลดภาพอ้างอิง…</p>}
+            {resources.loadFailed && <p role="alert" className="text-sm text-red-700">โหลดรายชื่อหรือไฟล์ภาพอ้างอิงไม่ครบ</p>}
+            {!resources.isLoading && !shownReferences.length && <p className="text-sm text-gray-500">
+              {showAllReferences ? 'เพิ่มภาพอ้างอิงได้ในขั้น 2 หรือ 5' : 'ยังไม่มีรายการใน EP นี้ กด “ทั้งหมด” เพื่อดูภาพจาก EP อื่น'}
+            </p>}
+            <div className="max-h-80 space-y-3 overflow-y-auto pr-1">
+              {referenceGroups.map(group => {
+                const entries = shownReferences.filter(choice => choice.role === group.role)
+                if (!entries.length) return null
+                return <section key={group.role} aria-label={group.title} className="overflow-hidden rounded-lg border bg-white">
+                  <h4 className={`border-l-4 bg-gray-50 px-3 py-2 text-sm font-semibold ${group.color}`}>{group.title} ({entries.length})</h4>
+                  <div className="grid gap-1 p-2 sm:grid-cols-2">
+                    {entries.map(choice => {
+                      const ref = resources.references[choice.resourceKey]
+                      const ready = readySceneReference(ref)
+                      const selected = checked.includes(choice.resourceKey)
+                      const characterId = wardrobeReferenceCharacterId(choice.resourceKey)
+                      const character = resources.catalogChars.find(item => item._id === characterId)
+                      const outfitKeys = scene.dramaBeat && character && !character.singleImageReference ? outfitImageKeys(character) : []
+                      const sharedWardrobe = character?.singleImageReference && lockedWardrobe.has(character._id)
+                      const replacingOutfit = outfitKeys.some(key => checked.includes(key))
+                      return (
+                        <label key={choice.resourceKey} className={`flex min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-sm ${selected ? 'bg-gray-50' : ''}`}>
+                          <input type="checkbox" className="mt-1" checked={selected}
+                            disabled={!selected && (!ready || (checked.length >= MAX_REFERENCE_IMAGES && !replacingOutfit))}
+                            onChange={event => {
+                              const next = event.target.checked
+                              onReferencesChanged(toggleSceneReference(overrides, outfitKeys, choice.resourceKey, next))
+                            }} />
+                          <span className="min-w-0">
+                            <span className="break-words">{choice.name}</span>
+                            {sharedWardrobe && <small className="ml-1 text-gray-500">ใช้ภาพหลักร่วมกับชุดที่บันทึกในซีน</small>}
+                            <small className="block text-gray-500">{choice.episodes.length ? choice.episodes.map(episodeLabel).join(' · ') : 'ใช้ได้ทั้งโปรเจกต์'}</small>
+                            <small className="block truncate text-gray-500" title={ready ? ref.file.name : undefined}>{ready ? ref.file.name : 'ตรวจหรืออัปเดต Ref ในขั้น 2 หรือ 5'}</small>
+                          </span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                </section>
+              })}
+            </div>
+          </fieldset>
+          {overrides.size > 0 && <p className="text-xs text-gray-600" role="status">รายการชุดอัปเดตตาม Ref ที่เลือก และจะบันทึกพร้อมแผนช็อต</p>}
+          <button type="button" disabled={busy || resources.isLoading || !feedback.trim() || !validDuration} onClick={() => {
+            save.reset()
+            suggest.mutate({ keys: checked, text: feedback.trim(), durationSec })
+          }}
+            className="rounded bg-violet-700 px-3 py-1.5 text-sm text-white disabled:opacity-40">
+            {suggest.isPending ? 'AI กำลังพิจารณาทั้งซีน…' : 'ให้ AI เสนอรายละเอียดทั้งซีน'}
+          </button>
+          {suggest.isError && <p role="alert" className="text-sm text-red-700">{suggest.error.message}</p>}
+        </section>
+      )}
+      {proposal && !save.isSuccess && (
+        <section aria-label="ข้อเสนอแผนช็อตจาก AI" className="space-y-3 rounded border border-violet-200 p-4">
+          <h3 className="text-sm font-semibold">ข้อเสนอแผนช็อตจาก AI</h3>
+          {proposal.note && <p role="status" className="whitespace-pre-wrap text-sm">{proposal.note}</p>}
+          <p className="text-sm font-medium">แผนปัจจุบัน {shots.length} ช็อต · ข้อเสนอ {proposal.shots.length} ช็อต
+            {' · '}{shotTimeline(proposal.shots).at(-1)?.end} วินาที</p>
+          {proposal.shots.map(shot => (
+            <details key={shot.order} className="rounded border p-2">
+              <summary className="cursor-pointer text-sm font-medium">ช็อต {shot.order} · {shot.durationSec} วินาที · {shot.action}</summary>
+              <div className="mt-2 space-y-2">
+                {shot.phoneCallerLocation && <p className="text-xs">สถานที่ฝั่งคนโทร · {shot.phoneCallerLocation}</p>}
+                <ShotDirectionSheet shot={shot} section="picture" />
+                {!!shot.dialogue.length && <div className="space-y-1.5 text-sm">
+                  <h4 className="text-xs font-medium">บทสนทนา</h4>
+                  {shot.dialogue.map((line, index) => <div key={index} className="rounded bg-gray-50 p-2">
+                    <p>{line.speakerName} · {line.lineTh}{line.source === 'generated' && <span className="ml-2 text-xs text-gray-600">บทเสริม</span>}</p>
+                    {line.tone && <p className="text-xs text-gray-600">น้ำเสียง · {line.tone}</p>}
+                    {line.actionDuringSpeech && <p className="text-xs text-gray-600">ระหว่างพูด · {line.actionDuringSpeech}</p>}
+                  </div>)}
+                </div>}
+                <ShotDirectionSheet shot={shot} section="soundAndEdit" />
+              </div>
+            </details>
+          ))}
+          <button type="button" disabled={busy} onClick={() => save.mutate(proposal.revisionId)}
+            className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">
+            {save.isPending ? 'กำลังบันทึก…' : 'บันทึกแผนช็อตทั้งซีน'}
+          </button>
+          {save.isError && <p role="alert" className="text-sm text-red-700">{save.error.message}</p>}
+        </section>
+      )}
+      {save.isSuccess && <p role="status" className="text-sm text-green-700">บันทึกแล้ว อนุมัติซีนเพื่อส่งรายละเอียดไปขั้นถัดไป</p>}
+    </>
+  )
+}

@@ -2,6 +2,7 @@ import ffmpeg from "fluent-ffmpeg";
 import fs from "fs";
 import path from "path";
 import { config } from "../config/index.js";
+import { aiSignal, checkAiCancellation } from "../llm/aiWork.js";
 
 const MODEL = "lyria-3-pro-preview";
 const DURATION_EPSILON = 0.15;
@@ -66,6 +67,7 @@ export async function generateLyriaAudio(
 
   const res = await fetch(url, {
     method: "POST",
+    signal: aiSignal(),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       contents: [{ parts: [{ text: `${prompt}. No lyrics. ${targetSec} seconds.` }] }],
@@ -88,6 +90,7 @@ export async function generateLyriaAudio(
 
   if (!audioBase64) throw new Error("Lyria ไม่ส่ง audio กลับมา");
 
+  checkAiCancellation();
   fs.mkdirSync(outputDir, { recursive: true });
   const rawPath = path.join(outputDir, filename);
   fs.writeFileSync(rawPath, Buffer.from(audioBase64, "base64"));

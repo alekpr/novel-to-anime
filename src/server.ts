@@ -22,6 +22,7 @@ import { optimizeRoutes } from "./routes/optimize.js";
 import { runningHubRoutes } from "./routes/runningHub.js";
 import { imageReferenceRoutes } from "./routes/imageReferences.js";
 import { elevenLabsRoutes } from "./routes/elevenlabs.js";
+import { registerAiCancellation } from "./routes/aiWork.js";
 
 const ALLOWED_ORIGINS = [
   `http://localhost:${config.port}`,
@@ -57,6 +58,7 @@ export async function buildApp() {
     }
   });
 
+  registerAiCancellation(app);
   app.register(projectRoutes);
   app.register(episodeRoutes);
   app.register(jobRoutes);

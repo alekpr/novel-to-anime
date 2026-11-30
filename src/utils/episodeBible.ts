@@ -3,6 +3,7 @@ const bibleWordSegmenter = new Intl.Segmenter("th", { granularity: "word" });
 type BibleEntry = {
   _id: unknown;
   name?: unknown;
+  aliases?: readonly unknown[];
   episodes?: readonly unknown[];
   firstAppearanceEp?: unknown;
 };
@@ -32,6 +33,7 @@ export function episodeBibleSelector(episode: {
       entry.episodes?.includes(episode.number) ||
       entry.firstAppearanceEp === episode.number ||
       referencedIds.has(String(entry._id)) ||
-      (typeof entry.name === "string" && hasFullName(entry.name)),
+      (typeof entry.name === "string" && hasFullName(entry.name)) ||
+      entry.aliases?.some(alias => typeof alias === "string" && hasFullName(alias)),
     );
 }

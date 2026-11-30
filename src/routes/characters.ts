@@ -8,11 +8,24 @@ import { callStructured } from "../llm/client.js";
 import { Character } from "../models/Character.js";
 import { Project } from "../models/Project.js";
 import { supportedReferenceAudio, MAX_REFERENCE_AUDIO_BYTES } from "../utils/videoClipInputs.js";
+import { isObjectIdOrHexString, type Types } from "mongoose";
+import { CharacterMergeError, mergeCharactersInBible } from "../services/characterMerge.service.js";
+import { ProjectActivityError, withProjectActivity } from "../services/projectLifecycle.service.js";
+import { characterReferenceSheet } from "../templates/referenceSheet.js";
 
 const audioDir = (charId: string) => path.join(config.dataDir, "assets", "audio-ref", charId);
 const audioPath = (charId: string, ext: string) => path.join(audioDir(charId), `ref.${ext}`);
 
 type Faction = { name: string; description: string; costumeDescription: string; costumePrompt: string };
+const NewOutfit = z.object({
+  name: z.string().trim().min(1).max(160),
+  description: z.string().trim().min(1).max(2500),
+  outfitPrompt: z.string().trim().max(2500).optional(),
+}).strict();
+
+function normalizedOutfitName(name: string) {
+  return name.trim().normalize("NFC").toLowerCase();
+}
 
 function buildCharacterContext(char: any, factions: Faction[]) {
   const ap = char.appearance ?? {};
@@ -57,7 +70,21 @@ export async function characterRoutes(app: FastifyInstance) {
 
   app.get("/projects/:id/characters", async (req) => {
     const { id } = req.params as { id: string };
-    return Character.find({ projectId: id }).sort({ name: 1 });
+    return Character.find({ projectId: id, status: { $ne: "merged" } }).sort({ name: 1 });
+  });
+
+  app.post("/projects/:id/characters/merge", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const objectId = z.string().refine(isObjectIdOrHexString).transform(value => value.toLowerCase());
+    const input = z.object({ sourceId: objectId, targetId: objectId }).strict().safeParse(req.body);
+    if (!isObjectIdOrHexString(id)) return reply.code(404).send({ error: "ไม่พบโปรเจกต์" });
+    if (!input.success) return reply.code(400).send({ error: "เลือกตัวละครที่จะรวมและรายการหลัก" });
+    try {
+      return await mergeCharactersInBible(id.toLowerCase(), input.data.sourceId, input.data.targetId);
+    } catch (error) {
+      if (error instanceof CharacterMergeError || error instanceof ProjectActivityError) return reply.code(error.statusCode).send({ error: error.message });
+      throw error;
+    }
   });
 
   app.get("/characters/:id", async (req, reply) => {
@@ -69,16 +96,60 @@ export async function characterRoutes(app: FastifyInstance) {
 
   app.patch("/characters/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
-    const c = await Character.findByIdAndUpdate(id, req.body as object, { new: true });
+    const c = await Character.findOneAndUpdate({ _id: id, status: { $ne: "merged" } }, req.body as object, { new: true });
     if (!c) return reply.code(404).send({ error: "Not found" });
     return c;
+  });
+
+  app.post("/characters/:id/outfits", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!isObjectIdOrHexString(id)) return reply.code(404).send({ error: "ไม่พบตัวละคร" });
+    const input = NewOutfit.safeParse(req.body);
+    if (!input.success) return reply.code(400).send({ error: "กรอกชื่อและรายละเอียดชุดให้ครบ" });
+    const current = await Character.findById(id)
+      .select("projectId name status updatedAt outfits.name referenceWardrobe appearance.defaultOutfit appearanceBlock characterSheetPrompt")
+      .lean<{ projectId: Types.ObjectId; status: string; updatedAt?: Date; name: string; outfits?: { name?: string }[];
+        referenceWardrobe?: string; appearance?: { defaultOutfit?: string }; appearanceBlock?: string; characterSheetPrompt?: string }>();
+    if (!current || current.status === "merged") return reply.code(404).send({ error: "ไม่พบตัวละครที่เพิ่มชุดได้" });
+    const { name, description, outfitPrompt } = input.data;
+    try {
+      return await withProjectActivity(String(current.projectId), async () => {
+        const outfits = current.outfits ?? [];
+        if (outfits.some(outfit => normalizedOutfitName(outfit.name ?? "") === normalizedOutfitName(name))) {
+          return reply.code(409).send({ error: "ตัวละครนี้มีชุดชื่อนี้แล้ว กรุณาใช้ชื่ออื่น" });
+        }
+        const addition = [];
+        if (!outfits.length) {
+          const prior = current.referenceWardrobe || current.appearance?.defaultOutfit || "";
+          addition.push({
+            name: normalizedOutfitName(name) === "ชุดเดิม" ? "ชุดหลักเดิม" : "ชุดเดิม",
+            description: prior, outfitPrompt: current.referenceWardrobe || "", outfitSheetPrompt: current.characterSheetPrompt,
+            usesBaseReference: true,
+          });
+        }
+        addition.push({
+          name, description, outfitPrompt,
+          ...(outfitPrompt && { outfitSheetPrompt: characterReferenceSheet(current.name, current.appearanceBlock ?? "", outfitPrompt) }),
+        });
+        const saved = await Character.findOneAndUpdate(
+          { _id: id, status: { $ne: "merged" }, updatedAt: current.updatedAt ?? { $exists: false } },
+          { $push: { outfits: { $each: addition } }, $inc: { version: 1 } },
+          { new: true, runValidators: true },
+        );
+        if (!saved) return reply.code(409).send({ error: "ตัวละครเพิ่งถูกแก้ไข กรุณาลองเพิ่มชุดอีกครั้ง" });
+        return reply.code(201).send(saved);
+      });
+    } catch (error) {
+      if (error instanceof ProjectActivityError) return reply.code(error.statusCode).send({ error: error.message });
+      throw error;
+    }
   });
 
   // Approve + lock appearanceBlock
   app.post("/characters/:id/approve", async (req, reply) => {
     const { id } = req.params as { id: string };
-    const c = await Character.findByIdAndUpdate(
-      id,
+    const c = await Character.findOneAndUpdate(
+      { _id: id, status: { $ne: "merged" } },
       { $set: { status: "approved", needsReview: false }, $inc: { version: 1 } },
       { new: true }
     );
@@ -91,7 +162,7 @@ export async function characterRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string };
     const c = await Character.findById(id);
     if (!c) return reply.code(404).send({ error: "Not found" });
-    if (c.status === "approved" && !c.needsReview) {
+    if (c.status === "merged" || (c.status === "approved" && !c.needsReview)) {
       return reply.code(400).send({ error: "Cannot delete approved character" });
     }
     await Character.findByIdAndDelete(id);

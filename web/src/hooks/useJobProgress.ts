@@ -1,15 +1,18 @@
 import { useQuery } from '@tanstack/react-query'
-import { jobsApi } from '../lib/api'
+import { finishAiJob, isActiveJob, jobsApi } from '../lib/api'
 import type { Job } from '../lib/api'
 
 export function useJobProgress(jobId: string | null): Job | null {
   const status = useQuery({
     queryKey: ['job', jobId],
-    queryFn: () => jobsApi.get(jobId!),
+    queryFn: async () => {
+      const job = await jobsApi.get(jobId!)
+      if (!isActiveJob(job)) finishAiJob(job._id)
+      return job
+    },
     enabled: !!jobId,
     refetchInterval: ({ state }) =>
-      state.data?.status === 'succeeded' || state.data?.status === 'failed' || state.data?.status === 'interrupted' || state.status === 'error'
-        ? false : 1000,
+      state.data && !isActiveJob(state.data) ? false : 1000,
   })
 
   if (!jobId) return null

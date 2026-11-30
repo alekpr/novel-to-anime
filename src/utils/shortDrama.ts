@@ -7,6 +7,16 @@ export const DRAMA_REPLAN_MESSAGE = "แผนนี้มีซีนที่�
 
 const TICKS_PER_SECOND = 10;
 
+export type DramaActionBeat = { paragraph: number; action: string; seconds: number; overlapWithDialogueSec?: number };
+
+export function actionOutsideDialogueSeconds(beat: { seconds?: number; overlapWithDialogueSec?: number }) {
+  return Math.max(0, (beat.seconds ?? 0) - (beat.overlapWithDialogueSec ?? 0));
+}
+
+export function plannedActionOnlySeconds(beats: readonly { seconds?: number; overlapWithDialogueSec?: number }[] = []) {
+  return Math.round(beats.reduce((sum, beat) => sum + actionOutsideDialogueSeconds(beat), 0) * TICKS_PER_SECOND) / TICKS_PER_SECOND;
+}
+
 type DramaShot = {
   order: number;
   durationSec: number;
@@ -53,29 +63,58 @@ export function fitsDramaScene(shots: DramaShot[], sceneDurationSec: unknown): b
     Math.abs((shotTimeline(shots).at(-1)?.end ?? 0) - (sceneDurationSec as number)) < 1e-8;
 }
 
-export function alignDramaShotTiming<T extends DramaShot>(shots: T[], sceneDurationSec: number): T[] {
-  const adjusted = shots.map(shot => {
-    const lines = (shot.dialogue ?? []).map(line => ({
-      lineTh: line && typeof line === "object" && "lineTh" in line ? line.lineTh : line,
-    }));
-    const speechSec = dramaSpeechSeconds(lines);
-    if (speechSec <= shot.durationSec) return { ...shot };
-    const needed = Math.ceil(speechSec * TICKS_PER_SECOND) / TICKS_PER_SECOND;
-    return { ...shot, durationSec: Math.max(shot.durationSec, needed) };
-  });
-  const lastFrame = shotTimeline(adjusted).at(-1)?.end ?? 0;
-  let remaining = Math.round((sceneDurationSec - lastFrame) * TICKS_PER_SECOND);
-  // Make small corrections on silent shots while preserving the time allocated to speech.
-  for (const shot of adjusted) {
+function minimumShotTicks(shot: DramaShot) {
+  const lines = (shot.dialogue ?? []).map(line => ({
+    lineTh: line && typeof line === "object" && "lineTh" in line ? line.lineTh : line,
+  }));
+  const speech = Math.ceil(dramaSpeechSeconds(lines) * TICKS_PER_SECOND - 1e-8);
+  return Math.max(5, speech);
+}
+
+export function minimumDramaShotDuration(shots: readonly DramaShot[]) {
+  return shots.reduce((total, shot) => total + minimumShotTicks(shot), 0) / TICKS_PER_SECOND;
+}
+
+export function alignDramaShotTiming<T extends DramaShot>(shots: T[], sceneDurationSec: number, { preferSilentDonors = false } = {}): T[] {
+  if (!isDramaClipDuration(sceneDurationSec) || !shots.length || shots.some(shot => !Number.isFinite(shot.durationSec))) return shots;
+  const minimumTicks = shots.map(shot => Math.max(minimumShotTicks(shot),
+    shot.narration?.trim() ? Math.round(shot.durationSec * TICKS_PER_SECOND) : 0));
+  const target = sceneDurationSec * TICKS_PER_SECOND;
+  if (minimumTicks.reduce((sum, ticks) => sum + ticks, 0) > target) return shots;
+  const ticks = shots.map((shot, i) => Math.max(minimumTicks[i], Math.round(shot.durationSec * TICKS_PER_SECOND)));
+  let remaining = target - ticks.reduce((sum, duration) => sum + duration, 0);
+  const silent = shots.map(shot => !shot.dialogue?.length && !shot.narration?.trim());
+  // Small differences can be absorbed by action-only shots without changing dialogue pacing.
+  for (const [i, duration] of ticks.entries()) {
     if (remaining === 0) break;
-    if (shot.dialogue?.length || shot.narration?.trim() || !Number.isFinite(shot.durationSec)) continue;
-    const ticks = Math.round(shot.durationSec * TICKS_PER_SECOND);
-    if (ticks < 5 || Math.abs(shot.durationSec * TICKS_PER_SECOND - ticks) > 1e-8) continue;
+    if (!silent[i]) continue;
     const correction = remaining > 0
       ? Math.min(remaining, 5)
-      : Math.max(remaining, -5, 5 - ticks);
-    shot.durationSec = (ticks + correction) / TICKS_PER_SECOND;
+      : -Math.min(-remaining, 5, duration - minimumTicks[i]);
+    ticks[i] += correction;
     remaining -= correction;
   }
-  return remaining === 0 ? adjusted : shots;
+  if (remaining < 0) {
+    const donors = ticks.map((duration, index) => ({ index, spare: duration - minimumTicks[index] }))
+      .sort((a, b) => (preferSilentDonors ? Number(silent[b.index]) - Number(silent[a.index])
+        : Number(silent[a.index]) - Number(silent[b.index])) || b.spare - a.spare);
+    for (const { index, spare } of donors) {
+      const transfer = Math.min(-remaining, spare);
+      ticks[index] -= transfer;
+      remaining += transfer;
+      if (remaining === 0) break;
+    }
+  } else if (remaining > 0) {
+    // Preserve the relative pacing when more than a small correction is needed.
+    const allocated = target - remaining;
+    let elapsed = 0;
+    let distributed = 0;
+    for (const [i, duration] of ticks.entries()) {
+      elapsed += duration;
+      const throughShot = Math.round(elapsed * remaining / allocated);
+      ticks[i] += throughShot - distributed;
+      distributed = throughShot;
+    }
+  }
+  return shots.map((shot, i) => ({ ...shot, durationSec: ticks[i] / TICKS_PER_SECOND }));
 }

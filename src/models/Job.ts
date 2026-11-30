@@ -6,7 +6,7 @@ const jobSchema = new Schema({
   stage: { type: String, enum: ["S0", "S1", "S2", "S3", "S4a", "S4b", "S5"], required: true },
   status: {
     type: String,
-    enum: ["queued", "running", "interrupted", "succeeded", "failed"],
+    enum: ["queued", "running", "interrupted", "succeeded", "failed", "cancelled"],
     default: "queued",
   },
   progress: { type: Number, default: 0 },

@@ -8,12 +8,14 @@ type LocalHandle<T> = T & {
 export type ImageWorkspace = {
   folder: LocalHandle<FileSystemDirectoryHandle>
   references: Record<string, LocalHandle<FileSystemFileHandle>>
+  referenceSelections?: Record<string, string>
+  updatedReferences?: Record<string, string>
   workspaceId?: string
   footageNames?: Record<string, string>
 }
 
 export type ImageResource = { name: string } & (
-  { status: 'ready'; file: File } | { status: 'missing' | 'permission' | 'unavailable' }
+  { status: 'ready'; file: File; refUpdated: boolean } | { status: 'missing' | 'permission' | 'unavailable' }
 )
 
 export type ImageWorkspaceStatus = {
@@ -86,6 +88,21 @@ export function deleteImageWorkspace(projectId: string) {
   return withStore<void>('readwrite', store => { store.delete(projectId) })
 }
 
+function referenceStamp(workspace: ImageWorkspace, key: string, file: File) {
+  return JSON.stringify([workspace.referenceSelections?.[key], file.name, file.size, file.lastModified])
+}
+
+export function setImageRefUpdated(projectId: string, key: string, workspace: ImageWorkspace, file: File, updated: boolean) {
+  return updateWorkspace(projectId, stored => {
+    if (!stored?.references[key] || stored.workspaceId !== workspace.workspaceId ||
+        stored.referenceSelections?.[key] !== workspace.referenceSelections?.[key]) return
+    const updatedReferences = { ...stored.updatedReferences }
+    if (updated) updatedReferences[key] = referenceStamp(workspace, key, file)
+    else delete updatedReferences[key]
+    return { ...stored, updatedReferences }
+  })
+}
+
 function accessStatus(error: unknown): 'missing' | 'permission' | 'unavailable' {
   if (error instanceof DOMException) {
     if (error.name === 'NotFoundError' || error.name === 'TypeMismatchError') return 'missing'
@@ -115,7 +132,9 @@ export async function inspectImageWorkspace(projectId: string, keys: readonly st
       if (!handle) return []
       return (async (): Promise<[string, ImageResource]> => {
         try {
-          return [key, { status: 'ready', name: handle.name, file: await handle.getFile() }]
+          const file = await handle.getFile()
+          return [key, { status: 'ready', name: handle.name, file,
+            refUpdated: workspace.updatedReferences?.[key] === referenceStamp(workspace, key, file) }]
         } catch (error) {
           return [key, { status: accessStatus(error), name: handle.name }]
         }
@@ -146,7 +165,8 @@ export async function chooseImageWorkspace(projectId: string, newFolderName?: st
   const sameFolder = saved ? await saved.folder.isSameEntry(folder) : false
   await updateWorkspace(projectId, stored => ({
     folder, references: stored?.references ?? {}, workspaceId: sameFolder && stored?.workspaceId ? stored.workspaceId : crypto.randomUUID(),
-    ...(sameFolder && { footageNames: stored?.footageNames }),
+    referenceSelections: stored?.referenceSelections,
+    ...(sameFolder && { footageNames: stored?.footageNames, updatedReferences: stored?.updatedReferences }),
   }))
 }
 
@@ -164,6 +184,7 @@ export async function chooseImageReference(projectId: string, key: string, image
   await handle.getFile()
   await updateWorkspace(projectId, stored => stored && ({
     ...stored, references: { ...stored.references, [key]: handle },
+    referenceSelections: { ...stored.referenceSelections, [key]: crypto.randomUUID() },
   }))
 }
 
@@ -171,8 +192,27 @@ export function unlinkImageReference(projectId: string, key: string) {
   return updateWorkspace(projectId, stored => {
     if (!stored) return
     const references = { ...stored.references }
+    const referenceSelections = { ...stored.referenceSelections }
+    const updatedReferences = { ...stored.updatedReferences }
     delete references[key]
-    return { ...stored, references }
+    // Retain a selection marker so a previously merged image is not linked again after unlinking it.
+    referenceSelections[key] = crypto.randomUUID()
+    delete updatedReferences[key]
+    return { ...stored, references, referenceSelections, updatedReferences }
+  })
+}
+
+export function copyImageReferenceLinks(projectId: string, mappings: readonly { from: string; to: string }[]) {
+  return updateWorkspace(projectId, stored => {
+    if (!stored) return
+    const references = { ...stored.references }
+    const referenceSelections = { ...stored.referenceSelections }
+    for (const { from, to } of mappings) {
+      if (!references[from] || references[to] || referenceSelections[to]) continue
+      references[to] = references[from]
+      referenceSelections[to] = crypto.randomUUID()
+    }
+    return { ...stored, references, referenceSelections }
   })
 }
 

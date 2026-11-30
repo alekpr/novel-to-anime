@@ -6,6 +6,7 @@ const factionSchema = new Schema({
   description: { type: String, default: "" },
   costumeDescription: { type: String, default: "" },  // ภาษาไทย
   costumePrompt: { type: String, default: "" },        // English สำหรับ image gen
+  manualEntry: { type: Boolean, default: false },
 }, { _id: false });
 
 const styleGuideSchema = new Schema({

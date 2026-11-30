@@ -6,6 +6,7 @@ import { Location } from "../models/Location.js";
 import { Types } from "mongoose";
 import { usesLatinVideoPrompt, videoPromptStructure } from "../utils/videoPromptLanguage.js";
 import { z } from "zod";
+import { exceedsPromptImageLimit, MAX_REFERENCE_IMAGES, PromptImageLimitError } from "../utils/videoClipInputs.js";
 
 export interface OptimizeResult {
   analysisReport: string;
@@ -109,6 +110,7 @@ export async function runOptimizeScene(
 
   const clips = (scene.clips as any[]) ?? [];
   if (clips.length === 0) throw new Error("No clips found — run Step 6 first");
+  if (clips.some(clip => exceedsPromptImageLimit(clip.videoPrompt ?? "", clip.referenceSlots?.length))) throw new PromptImageLimitError();
 
   // ดึง characters เพื่อรู้ว่ามี reference images ไหน
   const characters = await Character.find(
@@ -157,7 +159,7 @@ export async function runOptimizeScene(
   const userPrompt = `## Scene: ${sc.sceneCode} — ${sc.title}
 Mood: ${sc.mood ?? ""}
 ${maxDurLine}
-Image reference format: ${imageRefNote}
+Image reference format: ${imageRefNote} Keep each clip's existing references and use at most ${MAX_REFERENCE_IMAGES} images per clip. Do not invent missing image slots.
 
 ## Available Reference Images
 ${refImageLines.length > 0 ? refImageLines.join("\n") : "(none)"}
@@ -169,7 +171,7 @@ ${allClipPrompts}
 Optimize the above prompt(s) according to the validation rules. Output all 7 required sections in order. For the Optimized MiniMax H3 Prompt section, output in DY format as specified in Rule 8a.`;
 
   const raw = await callText({
-    system: loadPrompt("s7-optimize.txt"),
+    system: [loadPrompt("s7-optimize.txt"), loadPrompt("vehicle-continuity.txt")].join("\n\n"),
     user: userPrompt,
     temperature: 0.2,
     maxTokens: 32000,
@@ -205,6 +207,7 @@ Optimize the above prompt(s) according to the validation rules. Output all 7 req
   }
 
   // บันทึกลง scene
+  if (sections.optimizedClips.some(clip => exceedsPromptImageLimit(clip))) throw new PromptImageLimitError();
   await Scene.findByIdAndUpdate(sceneId, {
     $set: { optimizedClips: { ...sections, raw } },
   });

@@ -1,13 +1,19 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState, useRef } from 'react'
+import { EpisodeScopeToggle } from '../../components/EpisodeScopeToggle'
+import { changeAiTab } from '../../lib/aiWork'
 import { charactersApi, elevenLabsApi, locationsApi } from '../../lib/api'
 import { characterReferenceSheet, locationReferenceSheet, propReferenceSheet } from '../../../../src/templates/referenceSheet'
 import type { Character, Location, PropObject } from '../../lib/api'
-import { ImageResourceSlot, ImageWorkspaceControls } from './ImageResourceControls'
+import { hasUnattachedImage, ImageResourceSlot, ImageWorkspaceControls, RefStatusBadges } from './ImageResourceControls'
+import { MAX_REFERENCE_IMAGES } from '../../../../src/utils/videoClipInputs'
 import { characterImageKey, locationImageKey, outfitImageKeys, propImageKey } from './useImageResources'
+import { characterReferenceKeys } from '../../../../src/utils/imageReferenceKeys'
 import type { EpisodeImageResources } from './useImageResources'
 
 interface Props { projectId: string; currentEp: number; resources: EpisodeImageResources }
+
+const missingImageBorder = 'border-orange-400 border-l-4'
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
@@ -60,6 +66,8 @@ function CharCard({ char, currentEp, onRefresh, resources }: {
   const [open, setOpen] = useState(false)
   const outfits = char.outfits ?? []
   const outfitKeys = outfitImageKeys(char)
+  const photoKeys = characterReferenceKeys(char)
+  const needsImage = hasUnattachedImage(photoKeys, resources)
   const appearance = char.appearanceBlock ||
     [char.appearance?.hair, char.appearance?.skin, char.appearance?.eyes, char.appearance?.build].filter(Boolean).join(', ')
   const isFirstEp = char.episodes?.[0] === currentEp
@@ -82,11 +90,12 @@ function CharCard({ char, currentEp, onRefresh, resources }: {
   })
 
   return (
-    <div className={`border rounded-lg overflow-hidden ${hasNewOutfit ? 'border-purple-300' : ''}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-4 py-3">
+    <div className={`border rounded-lg overflow-hidden ${needsImage ? missingImageBorder : hasNewOutfit ? 'border-purple-300' : ''}`}>
+      <div className={`flex flex-wrap items-center justify-between gap-2 px-4 py-3 ${needsImage ? 'bg-orange-50' : 'bg-white'}`}>
         <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)}
           className="flex flex-1 flex-wrap items-center gap-2 text-left hover:text-blue-700">
           <span className="font-medium">{char.name}</span>
+          <RefStatusBadges slotKeys={photoKeys} resources={resources} />
           <span className={`text-xs px-1.5 py-0.5 rounded ${char.role === 'main' ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600'}`}>
             {char.role}
           </span>
@@ -140,19 +149,22 @@ function CharCard({ char, currentEp, onRefresh, resources }: {
               <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">Outfit Prompts</div>
               {outfits.map((o, i) => {
                 const isNew = !o.usedInScenes?.length && !isFirstEp
+                const needsOutfitImage = !char.singleImageReference && hasUnattachedImage([outfitKeys[i]], resources)
                 return (
-                  <div key={outfitKeys[i]} className={`rounded-lg border p-3 space-y-2 ${isNew ? 'border-purple-200 bg-purple-50' : 'border-gray-100'}`}>
-                    <div className="flex items-center gap-2">
+                  <div key={outfitKeys[i]} className={`rounded-lg border p-3 space-y-2 ${needsOutfitImage
+                    ? `${missingImageBorder} bg-orange-50` : isNew ? 'border-purple-200 bg-purple-50' : 'border-gray-100'}`}>
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium">{o.name}</span>
+                      {needsOutfitImage && <RefStatusBadges slotKeys={[outfitKeys[i]]} resources={resources} />}
                       {isNew && <span className="text-xs bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded">ใหม่ EP{currentEp}</span>}
                       <span className="text-xs text-gray-400 flex-1 truncate">{o.description}</span>
                     </div>
                     {o.outfitPrompt
-                      ? <PromptBlock label="Outfit Prompt (video/scene)" text={[o.referenceAppearance, o.outfitPrompt].filter(Boolean).join('\n')} highlight={isNew} />
+                      ? <PromptBlock label="Outfit Prompt (video/scene)" text={[!char.singleImageReference && o.referenceAppearance, o.outfitPrompt].filter(Boolean).join('\n')} highlight={isNew} />
                       : <div className="text-xs text-orange-500">⚠ ยังไม่มี outfitPrompt</div>
                     }
-                    <PromptBlock label="Character Reference 2×2" text={characterReferenceSheet(char.name, o.referenceAppearance || appearance, o.outfitPrompt || o.description)} highlight={isNew}
-                      reference={{ slotKey: outfitKeys[i], resources }} />
+                    {!char.singleImageReference && <PromptBlock label="Character Reference 2×2" text={characterReferenceSheet(char.name, o.referenceAppearance || appearance, o.outfitPrompt || o.description)} highlight={isNew}
+                      reference={{ slotKey: outfitKeys[i], resources }} />}
                   </div>
                 )
               })}
@@ -161,7 +173,9 @@ function CharCard({ char, currentEp, onRefresh, resources }: {
 
           {/* Base appearance (ไม่มีชุด) */}
           <PromptBlock label="Appearance Block (base — ไม่มีชุด)" text={appearance} />
-          {!outfits.length && <PromptBlock label="Character Reference 2×2" text={characterReferenceSheet(char.name, appearance, char.referenceWardrobe || char.appearance?.defaultOutfit || '')}
+          {char.singleImageReference && <PromptBlock label="ภาพอ้างอิงหลักของตัวละคร" text={characterReferenceSheet(char.name, appearance, char.referenceWardrobe || outfits[0]?.outfitPrompt || outfits[0]?.description || '')}
+            reference={{ slotKey: photoKeys[0], resources }} />}
+          {!char.singleImageReference && !outfits.length && <PromptBlock label="Character Reference 2×2" text={characterReferenceSheet(char.name, appearance, char.referenceWardrobe || char.appearance?.defaultOutfit || '')}
             reference={{ slotKey: characterImageKey(char._id), resources }} />}
           <PromptBlock label="Voice Prompt" text={char.voice?.voicePrompt ?? ''} />
         </div>
@@ -173,12 +187,14 @@ function CharCard({ char, currentEp, onRefresh, resources }: {
 function PropCard({ prop, resources }: { prop: PropObject; resources: EpisodeImageResources }) {
   const [open, setOpen] = useState(false)
   const slotKey = propImageKey(prop._id)
+  const needsImage = hasUnattachedImage([slotKey], resources)
   return (
-    <div className="border rounded-lg overflow-hidden">
+    <div className={`border rounded-lg overflow-hidden ${needsImage ? missingImageBorder : ''}`}>
       <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)}
-        className="flex flex-1 w-full flex-wrap items-center gap-2 px-4 py-3 bg-white text-left hover:text-blue-700">
+        className={`flex flex-1 w-full flex-wrap items-center gap-2 px-4 py-3 text-left hover:text-blue-700 ${needsImage ? 'bg-orange-50' : 'bg-white'}`}>
         <span className="font-medium">{prop.name}</span>
-        <span className="text-xs text-gray-400">{prop.category}</span>
+        <RefStatusBadges slotKeys={[slotKey]} resources={resources} />
+        {!prop.referenceOnly && <span className="text-xs text-gray-400">{prop.category}</span>}
         {prop.status === 'approved' && <span className="text-green-600 text-xs">✔</span>}
         <span aria-hidden="true" className="text-gray-400 text-sm ml-auto">{open ? '▲' : '▼'}</span>
       </button>
@@ -186,8 +202,8 @@ function PropCard({ prop, resources }: { prop: PropObject; resources: EpisodeIma
         <div className="px-4 pb-4 space-y-3 border-t bg-white pt-3">
           {prop.description && <p className="text-xs text-gray-500">{prop.description}</p>}
           <PromptBlock label="Visual Prompt" text={prop.visualPrompt} />
-          <PromptBlock label="Prop Reference 2×2" text={propReferenceSheet(prop.name, prop.visualPrompt)}
-            reference={{ slotKey, resources }} />
+          {prop.referenceOnly ? <ImageResourceSlot slotKey={slotKey} resources={resources} /> :
+            <PromptBlock label="Prop Reference 2×2" text={propReferenceSheet(prop.name, prop.visualPrompt)} reference={{ slotKey, resources }} />}
         </div>
       )}
     </div>
@@ -345,6 +361,8 @@ function CharAudioCard({ char, onRefresh }: { char: Character; onRefresh: () => 
 
 function LocCard({ loc, onRefresh, resources }: { loc: Location; onRefresh: () => void; resources: EpisodeImageResources }) {
   const [open, setOpen] = useState(false)
+  const slotKey = locationImageKey(loc._id)
+  const needsImage = hasUnattachedImage([slotKey], resources)
 
   const regenPrompts = useMutation({
     mutationFn: () => locationsApi.regeneratePrompts(loc._id),
@@ -357,11 +375,12 @@ function LocCard({ loc, onRefresh, resources }: { loc: Location; onRefresh: () =
   })
 
   return (
-    <div className="border rounded-lg overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-4 py-3">
+    <div className={`border rounded-lg overflow-hidden ${needsImage ? missingImageBorder : ''}`}>
+      <div className={`flex flex-wrap items-center justify-between gap-2 px-4 py-3 ${needsImage ? 'bg-orange-50' : 'bg-white'}`}>
         <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)}
           className="flex flex-1 flex-wrap items-center gap-2 text-left hover:text-blue-700">
           <span className="font-medium">{loc.name}</span>
+          <RefStatusBadges slotKeys={[slotKey]} resources={resources} />
           <span className="text-xs text-gray-500">{loc.type}</span>
           {loc.status === 'approved' && <span className="text-green-600 text-xs">✔</span>}
           <span aria-hidden="true" className="text-gray-400 text-sm">{open ? '▲' : '▼'}</span>
@@ -392,7 +411,7 @@ function LocCard({ loc, onRefresh, resources }: { loc: Location; onRefresh: () =
         <div className="px-4 pb-4 space-y-3 border-t bg-white pt-3">
           <PromptBlock label="Location Block (ใส่ใน video prompt)" text={loc.locationBlock ?? ''} />
           <PromptBlock label="Location Reference 2×2" text={locationReferenceSheet(loc.name, loc.locationBlock || loc.description || loc.masterPrompt || '')}
-            reference={{ slotKey: locationImageKey(loc._id), resources }} />
+            reference={{ slotKey, resources }} />
         </div>
       )}
     </div>
@@ -401,13 +420,19 @@ function LocCard({ loc, onRefresh, resources }: { loc: Location; onRefresh: () =
 
 export function ImagePromptsStep({ projectId, currentEp, resources }: Props) {
   const qc = useQueryClient()
-  const [tab, setTab] = useState<'chars' | 'locs' | 'props' | 'audio'>('chars')
+  const [tab, setTab] = useState<'chars' | 'locs' | 'props' | 'extras' | 'audio'>('chars')
+  const [showAll, setShowAll] = useState(false)
 
   const refreshChars = () => qc.invalidateQueries({ queryKey: ['characters', projectId] })
   const refreshLocs = () => qc.invalidateQueries({ queryKey: ['locations', projectId] })
-  const { chars, locs, props } = resources
+  const chars = showAll ? resources.catalogChars : resources.chars
+  const locs = showAll ? resources.catalogLocs : resources.locs
+  const visibleProps = showAll ? resources.props : resources.props.filter(prop =>
+    !prop.episodes?.length || prop.episodes.includes(currentEp))
+  const props = visibleProps.filter(prop => !prop.referenceOnly)
+  const extras = visibleProps.filter(prop => prop.referenceOnly)
 
-  const charsWithNewOutfit = chars.filter(c => {
+  const charsWithNewOutfit = resources.chars.filter(c => {
     const outfits = c.outfits ?? []
     const isFirstEp = c.episodes?.[0] === currentEp
     return !isFirstEp && outfits.some((o) => !o.usedInScenes?.length)
@@ -416,8 +441,12 @@ export function ImagePromptsStep({ projectId, currentEp, resources }: Props) {
   return (
     <div className="p-6 max-w-4xl mx-auto space-y-4">
       <div>
-        <h2 className="text-xl font-semibold">ขั้น 5 – Image Prompts</h2>
-        <p className="text-sm text-gray-500 mt-1">คัดลอกพรอมป์ Reference 2×2 แล้วเชื่อมไฟล์ภาพที่ท้ายพรอมป์</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="text-xl font-semibold">ขั้น 5 – Image Prompts</h2>
+          <EpisodeScopeToggle episodeNumber={currentEp} showAll={showAll}
+            onToggle={() => changeAiTab(() => setShowAll(value => !value))} />
+        </div>
+        <p className="text-sm text-gray-500 mt-1">หลังแนบหรือเปลี่ยนรูป ให้กด อัปเดต Ref ทุกครั้ง · พรอมป์วิดีโอใช้ได้สูงสุด {MAX_REFERENCE_IMAGES} รูปต่อคลิป</p>
       </div>
 
       <ImageWorkspaceControls resources={resources} />
@@ -428,14 +457,15 @@ export function ImagePromptsStep({ projectId, currentEp, resources }: Props) {
         </div>
       )}
 
-      <div className="flex gap-2 border-b">
+      <div className="flex flex-wrap gap-2 border-b">
         {([
           { key: 'chars', label: `ตัวละคร (${chars.length})` },
           { key: 'locs', label: `สถานที่ (${locs.length})` },
           { key: 'props', label: `สิ่งของ (${props.length})` },
+          { key: 'extras', label: `ภาพอ้างอิงอื่น ๆ (${extras.length})` },
           { key: 'audio', label: `Audio Ref (${chars.length})` },
         ] as const).map(t => (
-          <button key={t.key} onClick={() => setTab(t.key)}
+          <button key={t.key} onClick={() => { if (tab !== t.key) changeAiTab(() => setTab(t.key)) }}
             className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors
               ${tab === t.key ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
             {t.label}
@@ -445,11 +475,18 @@ export function ImagePromptsStep({ projectId, currentEp, resources }: Props) {
       <div className="space-y-3">
         {tab === 'chars' && chars.map(c => <CharCard key={c._id} char={c} currentEp={currentEp} resources={resources} onRefresh={refreshChars} />)}
         {tab === 'locs' && locs.map(l => <LocCard key={l._id} loc={l} resources={resources} onRefresh={refreshLocs} />)}
+        {!resources.isLoading && tab === 'locs' && locs.length === 0 && (
+          <p className="rounded bg-gray-50 p-4 text-sm text-gray-500">
+            {showAll ? 'ยังไม่มีสถานที่ในโปรเจกต์' : 'ยังไม่มีสถานที่ในตอนนี้'}
+          </p>
+        )}
         {tab === 'props' && (
           props.length === 0
-            ? <div className="text-gray-400 text-sm bg-gray-50 rounded p-4">ยังไม่มีสิ่งของ — รัน Bible เพื่อสกัด props ก่อน</div>
+            ? <div className="text-gray-400 text-sm bg-gray-50 rounded p-4">{showAll ? 'ยังไม่มีสิ่งของในโปรเจกต์' : 'ยังไม่มีสิ่งของในตอนนี้'}</div>
             : props.map(p => <PropCard key={p._id} prop={p} resources={resources} />)
         )}
+        {tab === 'extras' && (extras.length ? extras.map(p => <PropCard key={p._id} prop={p} resources={resources} />)
+          : <p className="text-sm text-gray-500">เพิ่มภาพอ้างอิงอื่น ๆ ได้ในขั้น 2 – Story Bible</p>)}
         {tab === 'audio' && (
           chars.length === 0
             ? <div className="text-gray-400 text-sm bg-gray-50 rounded p-4">ยังไม่มีตัวละคร — รัน Bible ก่อน</div>

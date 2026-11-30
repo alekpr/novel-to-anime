@@ -5,6 +5,15 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Novel to Anime</title>
+    <script>
+      let appearance
+      try {
+        appearance = localStorage.getItem('novel-to-anime:appearance')
+      } catch {}
+      const useDarkTheme = appearance === 'dark' ||
+        (appearance !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+      document.documentElement.dataset.theme = useDarkTheme ? 'dark' : 'light'
+    </script>
   </head>
   <body>
     <div id="root"></div>

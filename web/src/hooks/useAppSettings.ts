@@ -4,12 +4,15 @@ import api from '../lib/api'
 interface AppSettings {
   llmProvider: string
   llmModel: string
+  llmModelOptions: string[]
   llmKeySet: boolean
   rhBaseUrl: string
   rhKeySet: boolean
   rhKeyPreview: string
   dataDir: string
 }
+
+export const appSettingsKey = ['settings'] as const
 
 const aiProviderNames: Record<string, string> = {
   openai: 'OpenAI',
@@ -23,7 +26,7 @@ export function aiProviderName(provider: string) {
 
 export function useAppSettings() {
   return useQuery({
-    queryKey: ['settings'],
+    queryKey: appSettingsKey,
     queryFn: () => api.get<AppSettings>('/settings').then(response => response.data),
   })
 }

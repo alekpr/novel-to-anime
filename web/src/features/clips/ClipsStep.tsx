@@ -1,8 +1,9 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { DRAMA_REPLAN_MESSAGE, hasInvalidDramaScenes } from '../../../../src/utils/shortDrama'
-import { DRAMA_DIALOGUE_REQUIRED } from '../../../../src/utils/dramaDialogue'
+import { DRAMA_DIALOGUE_REQUIRED, isSilentInsertedScene } from '../../../../src/utils/dramaDialogue'
 import { usesLatinVideoPrompt } from '../../../../src/utils/videoPromptLanguage'
+import { hasMissingClipPrompts } from '../../../../src/utils/videoClipInputs'
 import { useEpisodeStatus } from '../../hooks/useEpisodeStatus'
 import { promptsApi, scenesApi, shotApprovalKey } from '../../lib/api'
 import { AiLoadingBanner } from '../../components/AiLoadingBanner'
@@ -178,8 +179,8 @@ export function ClipsStep({ episodeId, resources }: Props) {
   }
 
   const genAll = useMutation({
-    mutationFn: () => promptsApi.generateAll(episodeId),
-    onSuccess: () => Promise.all([
+    mutationFn: (missingOnly: boolean) => promptsApi.generateAll(episodeId, missingOnly),
+    onSettled: () => Promise.all([
       qc.invalidateQueries({ queryKey: ['scene-clips'] }),
       qc.invalidateQueries({ queryKey: ['scenes', episodeId] }),
       qc.invalidateQueries({ queryKey: ['episode-status', episodeId] }),
@@ -192,33 +193,44 @@ export function ClipsStep({ episodeId, resources }: Props) {
   const needsReplan = hasInvalidDramaScenes(scenes)
   const plannedCount = !needsReplan && scenes.every(scene => scene.dramaBeat) ? scenes.length : 0
   const hasUnapprovedScenes = scenes.some(scene => scene.dramaBeat && !scene.shotsApproved)
+  const missingScenes = scenes.filter(hasMissingClipPrompts)
+  const showRemaining = scenes.some(scene => scene.clips?.some(clip => clip.videoPrompt?.trim())) && missingScenes.length > 0
+  const batchBusy = genAll.isPending || approvalPending || pendingScenes.length > 0
+  const remainingReady = missingScenes.some(scene => !scene.dramaBeat || (scene.shotsApproved && !hasInvalidDramaScenes([scene])))
   const failures = genAll.data?.results.filter(result => result.clipCount === 0 || result.errors.length) ?? []
 
   return (
     <div className="p-6 max-w-4xl mx-auto space-y-4">
-      <div className="flex justify-between items-start">
+      <div className="flex flex-wrap justify-between items-start gap-3">
         <div>
-          <h2 className="text-xl font-semibold">ขั้น 6 – Video Prompts & Clips</h2>
+          <h2 className="text-xl font-semibold">ขั้น 6 – Data Prompt</h2>
           <p className="text-sm text-gray-500 mt-1">
             {shortDrama ? 'MiniMax H3 แนวตั้ง 9:16 · 1 ซีนต่อคลิป' : 'สร้างพรอมป์รายซีนหรือทั้งตอน'}
           </p>
         </div>
+        <div className="flex flex-wrap gap-2">
+        {showRemaining && <button type="button" onClick={() => genAll.mutate(true)}
+          disabled={batchBusy || !remainingReady || (dialoguePending && missingScenes.some(scene => scene.dramaBeat && !isSilentInsertedScene(scene)))}
+          className="rounded border border-blue-600 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-40">
+          {genAll.isPending && genAll.variables ? 'กำลังสร้างพรอมป์ที่เหลือ…' : 'สร้าง Prompt ที่เหลือ'}
+        </button>}
         <button
-          onClick={() => genAll.mutate()}
-          disabled={genAll.isPending || approvalPending || pendingScenes.length > 0 || scenes.length === 0 || hasUnapprovedScenes || needsReplan || dialoguePending}
+          onClick={() => genAll.mutate(false)}
+          disabled={batchBusy || scenes.length === 0 || hasUnapprovedScenes || needsReplan || dialoguePending}
           className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-40 text-sm shrink-0 flex items-center gap-2"
         >
-          {genAll.isPending && (
+          {genAll.isPending && !genAll.variables && (
             <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24" fill="none">
               <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
               <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
             </svg>
           )}
-          {genAll.isPending ? 'กำลังสร้างทั้งหมด…' : '🤖 สร้างทั้งหมด'}
+          {genAll.isPending && !genAll.variables ? 'กำลังสร้างทั้งหมด…' : '🤖 สร้างทั้งหมด'}
         </button>
+        </div>
       </div>
 
-      <AiLoadingBanner job={null} pending={genAll.isPending} label="AI กำลังสร้างพรอมป์ทั้งตอน" />
+      <AiLoadingBanner job={null} pending={genAll.isPending} label={genAll.variables ? 'AI กำลังสร้างพรอมป์ที่เหลือ' : 'AI กำลังสร้างพรอมป์ทั้งตอน'} />
       {needsReplan && <p className="text-sm text-orange-700">{DRAMA_REPLAN_MESSAGE}</p>}
       {dialoguePending && !needsReplan && <p className="text-sm text-orange-700">{DRAMA_DIALOGUE_REQUIRED}</p>}
       {!needsReplan && hasUnapprovedScenes && <p className="text-sm text-orange-700">อนุมัติ All ให้ครบทุกซีนก่อนสร้างพรอมป์ทั้งตอน</p>}
@@ -241,7 +253,7 @@ export function ClipsStep({ episodeId, resources }: Props) {
 
       <div className="space-y-3">
         {scenes.map((sc, i) => <SceneClipsPanel key={sc._id} scene={sc} defaultOpen={i === 0}
-          batchPending={genAll.isPending || approvalPending} dialoguePending={dialoguePending} onPendingChange={onPendingChange}
+          batchPending={genAll.isPending || approvalPending} dialoguePending={dialoguePending && !isSilentInsertedScene(sc)} onPendingChange={onPendingChange}
           resources={resources} />)}
       </div>
     </div>

@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isObjectIdOrHexString, Types } from "mongoose";
 import { config } from "../config/index.js";
+import { aiSignal, checkAiCancellation } from "../llm/aiWork.js";
 import { Character } from "../models/Character.js";
 import { Scene } from "../models/Scene.js";
 import { Shot } from "../models/Shot.js";
@@ -88,6 +89,7 @@ export async function getSceneDialogueLines(sceneId: string): Promise<{
 
   const charMap = new Map(chars.map((c: any) => [c.name, c.voice]));
   for (const line of lines) {
+    checkAiCancellation();
     const v = charMap.get(line.speakerName) as any;
     line.voiceId = v?.elevenLabsVoiceId ?? "";
     line.availableTags = (v?.audioLines ?? []).map((a: any) => a.tag);
@@ -132,10 +134,11 @@ export async function generateSceneAudio(
         style: options?.style ?? 0.3,
         use_speaker_boost: true,
       },
-    });
+    }, { abortSignal: aiSignal() });
 
     const chunks: Buffer[] = [];
     for await (const chunk of stream as AsyncIterable<Buffer>) chunks.push(chunk);
+    checkAiCancellation();
     await writeFile(filePath, Buffer.concat(chunks));
     results.push({ speakerName: line.speakerName, shotNum: line.shotNum, text: line.text, filePath: `/api/elevenlabs/audio/${sceneId}/${filename}` });
   }

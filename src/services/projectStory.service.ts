@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { callStructured, GeminiRequestError, LLMOutputValidationError, LLMRequestError } from "../llm/client.js";
+import { checkAiCancellation } from "../llm/aiWork.js";
 import { loadPrompt } from "../llm/prompts.js";
 import { episodeParagraphs, storySectionsForEpisodes } from "../utils/storyParagraphs.js";
 import { isSpokenLine } from "../utils/dramaDialogue.js";
@@ -96,6 +97,7 @@ export async function prepareProjectEpisodes(title: string, language: string, so
     }));
     return { genre: genre ?? data.genre, drafts };
   } catch (error) {
+    checkAiCancellation();
     if (error instanceof ProjectStoryError) throw error;
     if (error instanceof LLMRequestError) {
       if (error.status === 422) throw new ProjectStoryError(422, "AI ไม่สามารถประมวลผลเนื้อเรื่องนี้ได้");

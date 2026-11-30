@@ -1,6 +1,7 @@
 import { FastifyInstance } from "fastify";
 import { Scene } from "../models/Scene.js";
 import { runOptimizeScene } from "../services/optimize.service.js";
+import { PromptImageLimitError } from "../utils/videoClipInputs.js";
 
 export async function optimizeRoutes(app: FastifyInstance) {
   // GET cached result
@@ -19,7 +20,7 @@ export async function optimizeRoutes(app: FastifyInstance) {
       const result = await runOptimizeScene(id, body?.maxClipSec, body?.imageRefFormat);
       return result;
     } catch (err: any) {
-      return reply.code(500).send({ error: err.message });
+      return reply.code(err instanceof PromptImageLimitError ? 422 : 500).send({ error: err.message });
     }
   });
 

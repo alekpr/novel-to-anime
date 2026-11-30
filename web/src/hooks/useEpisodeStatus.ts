@@ -12,6 +12,7 @@ export interface EpisodeStepInfo {
 export interface EpisodeStatusResult {
   steps: EpisodeStepInfo[]
   bible: { characterIds: string[]; locationIds: string[] }
+  bibleAnalysis?: { hasRun: boolean; inProgress: boolean }
   counts: {
     chars: number; charsApproved: number
     locs: number; locsApproved: number

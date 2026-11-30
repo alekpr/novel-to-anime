@@ -1,6 +1,6 @@
 import type { Clip } from '../../lib/api'
-import { characterImageKey, locationImageKey, outfitImageKeys, propImageKey } from '../../../../src/utils/imageReferenceKeys'
-import { MAX_REFERENCE_AUDIOS, supportedReferenceImage } from '../../../../src/utils/videoClipInputs'
+import { characterImageKey, imageReferenceChoices, outfitImageKeys } from '../../../../src/utils/imageReferenceKeys'
+import { exceedsPromptImageLimit, MAX_REFERENCE_AUDIOS, PROMPT_IMAGE_LIMIT_MESSAGE, supportedReferenceImage } from '../../../../src/utils/videoClipInputs'
 import { inspectImageWorkspace } from '../images/imageResourceStore'
 import type { EpisodeImageResources } from '../images/useImageResources'
 
@@ -8,18 +8,10 @@ type ReferenceResources = Pick<EpisodeImageResources, 'chars' | 'locs' | 'props'
 
 export function clipImageSlots(clip: Clip, resources: ReferenceResources) {
   const names = new Map<string, string[]>()
-  function add(role: string, name: string, key: string) {
+  for (const { role, name, resourceKey } of imageReferenceChoices(resources.chars, resources.locs, resources.props)) {
     const label = JSON.stringify([role, name])
-    names.set(label, [...(names.get(label) ?? []), key])
+    names.set(label, [...(names.get(label) ?? []), resourceKey])
   }
-  for (const char of resources.chars) {
-    const outfits = char.outfits ?? []
-    if (!outfits.length) add('character', char.name, characterImageKey(char._id))
-    const keys = outfitImageKeys(char)
-    outfits.forEach((outfit, i) => add('character', outfit.name ? `${char.name} · ${outfit.name}` : char.name, keys[i]))
-  }
-  for (const loc of resources.locs) add('location', loc.name, locationImageKey(loc._id))
-  for (const prop of resources.props) add('prop', prop.name, propImageKey(prop._id))
 
   return (clip.referenceSlots ?? []).slice().sort((a, b) => a.index - b.index).map(slot => {
     const matches = names.get(JSON.stringify([slot.role, slot.name]))
@@ -37,10 +29,15 @@ export function clipAudioSlots(clip: Clip, resources: ReferenceResources) {
   const available = speakers.flatMap(char => char.voice?.audioReference
     ? [{ charId: char._id, name: char.name, audioRef: char.voice.audioReference }]
     : [])
+  const assigned = clip.audioReferenceSlots?.slice().sort((a, b) => a.index - b.index)
+  const unassigned = assigned ? available.filter(char => !assigned.some(slot => slot.characterId === char.charId)) : []
   return {
-    attached: available.slice(0, MAX_REFERENCE_AUDIOS),
-    overLimit: available.slice(MAX_REFERENCE_AUDIOS),
-    missing: speakers.filter(char => !char.voice?.audioReference),
+    attached: assigned ? assigned.map(({ index, characterId, name }) => ({
+      index, charId: characterId, name, audioRef: characters.get(characterId)?.voice?.audioReference,
+    })) : available.slice(0, MAX_REFERENCE_AUDIOS).map((audio, i) => ({ ...audio, index: i + 1 })),
+    overLimit: assigned ? (assigned.length >= MAX_REFERENCE_AUDIOS ? unassigned : []) : available.slice(MAX_REFERENCE_AUDIOS),
+    unassigned: assigned && assigned.length < MAX_REFERENCE_AUDIOS ? unassigned : [],
+    missing: speakers.filter(char => !char.voice?.audioReference && !assigned?.some(slot => slot.characterId === char._id)),
   }
 }
 
@@ -67,6 +64,7 @@ export async function buildSendFormData(
   isOptimized?: boolean
 ): Promise<FormData> {
   const slots = clipImageSlots(clip, resources)
+  if (exceedsPromptImageLimit(clip.videoPrompt, slots.length)) throw new Error(PROMPT_IMAGE_LIMIT_MESSAGE)
   const { attached: audios } = clipAudioSlots(clip, resources)
   const keys = slots.flatMap(slot => slot.key ? [slot.key] : [])
   const current = await inspectImageWorkspace(projectId, keys)
@@ -78,9 +76,11 @@ export async function buildSendFormData(
     if (ref?.status !== 'ready' || !supportedReferenceImage(ref.file.name, ref.file.size)) {
       throw new Error(`ตรวจไฟล์ Picture ${slot.index} · ${slot.name} ในขั้น 5 ก่อนส่ง`)
     }
+    if (!ref.refUpdated) throw new Error(`กดอัปเดต Ref สำหรับ Picture ${slot.index} · ${slot.name} ในขั้น 5 ก่อนส่ง`)
     body.append(`picture-${slot.index}`, ref.file)
   }
   for (const audio of audios) {
+    if (!audio.audioRef) throw new Error(`Audio ${audio.index} · ${audio.name} ยังไม่มีไฟล์เสียงตามพรอมป์ กรุณาแนบไฟล์หรือสร้างพรอมป์ใหม่`)
     const res = await fetch(`/api/characters/${audio.charId}/audio-reference`)
     if (!res.ok) throw new Error(`โหลดไฟล์เสียงของ ${audio.name} ไม่สำเร็จ`)
     const blob = await res.blob()

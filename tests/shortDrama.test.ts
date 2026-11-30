@@ -2,10 +2,49 @@ import { describe, expect, it } from "vitest";
 import { assembleShortDramaH3 } from "../src/templates/shortDramaH3.js";
 import { characterReferenceSheet, locationReferenceSheet } from "../src/templates/referenceSheet.js";
 import { DRAMA_EP_SECONDS, alignDramaShotTiming, fitsDramaScene, hasInvalidDramaScenes, minimumDramaSceneCount } from "../src/utils/shortDrama.js";
-import { usesLatinVideoPrompt } from "../src/utils/videoPromptLanguage.js";
-import { cameraAngleFromDirection, distinctDramaAngles } from "../src/utils/dramaCamera.js";
+import { usesLatinVideoPrompt, videoShotCameraDetails } from "../src/utils/videoPromptLanguage.js";
+import { cameraAngleFromDirection, distinctDramaAngles, fitPortraitFocus } from "../src/utils/dramaCamera.js";
+import { allocateDramaSceneTime, dramaSceneTiming } from "../src/utils/dramaSceneTiming.js";
 
 describe("Thai short drama", () => {
+  it("renders saved subject-relative camera height and Dutch tilt with the shot lens and direction", () => {
+    const { prompt } = assembleShortDramaH3({
+      overview: "A tense reveal.", references: [], blocking: "", soundAndEditing: "",
+      shots: [
+        { durationSec: 5, cameraAngle: "rear",
+          cameraSetup: { focalLengthMm: 35, framing: "medium shot", height: "eye-level", tilt: "dutch" },
+          direction: "Follow the driver through the door.", dialogue: [] },
+        { durationSec: 4, cameraAngle: "high-angle",
+          cameraSetup: { focalLengthMm: 24, framing: "wide shot", height: "ground-up" },
+          direction: "Reveal the building.", dialogue: [] },
+      ],
+    });
+    expect(prompt).toContain("35 mm medium shot, rear angle");
+    expect(prompt).toContain("Camera height: Set the camera at the subject's eye level.");
+    expect(prompt).toContain("Horizon: Roll the camera so the horizon is visibly tilted.");
+    expect(prompt).toContain("Camera height: Place the camera near ground level and aim steeply upward.");
+    expect(prompt).not.toContain("high-angle angle");
+  });
+
+  it("carries a selected camera move into Stage 6 without adding a preset to custom directions", () => {
+    const { prompt } = assembleShortDramaH3({
+      overview: "An arrival.", references: [], blocking: "", soundAndEditing: "",
+      shots: [
+        { durationSec: 4, cameraMovementType: "tracking", direction: "Follow the actor through the gate.", dialogue: [] },
+        { durationSec: 4, cameraMovementType: "custom", direction: "Hold at the doorway.", dialogue: [] },
+      ],
+    });
+    expect(prompt).toContain("Camera movement: Move with the subject at a matching pace.");
+    expect(prompt.match(/Camera movement:/g)).toHaveLength(1);
+    expect(prompt).toContain("Hold at the doorway.");
+  });
+
+  it("allows a small explicit timing tolerance without letting any clip exceed 15 seconds", () => {
+    const timings = [dramaSceneTiming(13.4, 0.6), dramaSceneTiming(13.9, 0.9)];
+    expect(allocateDramaSceneTime(timings, 28)).toMatchObject({ minimumSec: 29 });
+    expect(allocateDramaSceneTime(timings, 28, 1)).toMatchObject({ durationSec: 29, durations: [14, 15] });
+    expect(allocateDramaSceneTime([dramaSceneTiming(15, 1)], 15, 2).durations).toBeUndefined();
+  });
   it("keeps the one-minute default and rejects invalid shot timing", () => {
     const durations = [0.6, 2.3, 5.4, 2.8, 2.9, 1];
     const shots = durations.map((durationSec, index) => ({
@@ -32,7 +71,7 @@ describe("Thai short drama", () => {
     ];
     expect(alignDramaShotTiming(shots, 12).map(shot => shot.durationSec)).toEqual([4, 5, 3]);
     expect(alignDramaShotTiming(shots, 11).map(shot => shot.durationSec)).toEqual([3.3, 5, 2.7]);
-    expect(alignDramaShotTiming(shots, 15)).toEqual(shots);
+    expect(fitsDramaScene(alignDramaShotTiming(shots, 15), 15)).toBe(true);
     expect(shots[0].durationSec).toBe(3.8);
   });
 
@@ -46,6 +85,23 @@ describe("Thai short drama", () => {
     expect(adjusted.map(shot => shot.durationSec)).toEqual([4.3, 3.7]);
     expect(fitsDramaScene(adjusted, 8)).toBe(true);
     expect(shots.map(shot => shot.durationSec)).toEqual([4, 3.9]);
+  });
+
+  it("redistributes spare time between spoken shots without cutting below their speech estimates", () => {
+    const turns = [
+      ["แก...อย่าทำอะไรลูกฉัน"],
+      ["คุณลุงครับ! ได้ยินผมไหมครับ!", "ฟ้าครับ ช่วยดูคุณลุงที"],
+      ["พ่อ! พ่อคะ!", "พ่อคะ จับมือหนูไว้นะคะ"],
+      ["คุณลุงครับ ผมอยู่นี่นะครับ"],
+    ];
+    const shots = [3.1, 4.4, 4, 3.5].map((durationSec, i) => ({ order: i + 1, durationSec, dialogue: turns[i] }));
+    const adjusted = alignDramaShotTiming(shots, 15);
+    expect(adjusted.map(shot => shot.durationSec)).toEqual([3, 4.5, 4, 3.5]);
+    expect(fitsDramaScene(adjusted, 15)).toBe(true);
+    expect(shots.map(shot => shot.durationSec)).toEqual([3.1, 4.4, 4, 3.5]);
+    expect(alignDramaShotTiming(shots, 12)).toBe(shots);
+    const over = shots.map(shot => ({ ...shot, durationSec: shot.durationSec + 0.5 }));
+    expect(fitsDramaScene(alignDramaShotTiming(over, 15), 15)).toBe(true);
   });
 
   it("allows a continuous shot for the father's question and Non's full accusation", () => {
@@ -96,7 +152,7 @@ describe("Thai short drama", () => {
       ],
     });
     expect(prompt).toMatch(/^6 seconds, vertical/);
-    expect(prompt).toContain("[Shot 2] 00:02.400–00:06.000. Camera angle: side-profile.");
+    expect(prompt).toContain("[Shot 2] At 00:02.400, cut to a side-profile angle.");
     expect(prompt).toContain("End at 00:06.000.");
   });
 
@@ -110,6 +166,16 @@ describe("Thai short drama", () => {
     expect(distinctDramaAngles("side-profile", "low-angle")).toBe(true);
   });
 
+  it("keeps the active speaker foremost while other visible people can support the portrait framing", () => {
+    const framing = { layout: "depth-two-shot", placement: "Father is held while Fah and Win kneel beside him.",
+      focusCharacterNames: ["พ่อ", "พี่อ้อย", "ฟ้า", "วิน"] } as const;
+    const visible = ["พ่อ", "ฟ้า", "วิน"];
+    const input = { ...framing, focusCharacterNames: [...framing.focusCharacterNames] };
+    expect(fitPortraitFocus(input, visible, ["วิน", "ฟ้า"])).toEqual({ ...input, focusCharacterNames: ["วิน", "ฟ้า"] });
+    expect(fitPortraitFocus({ ...input, layout: "single" }, visible, ["วิน"]).focusCharacterNames).toEqual(["วิน"]);
+    expect(fitPortraitFocus(input, visible, []).focusCharacterNames).toEqual(["พ่อ", "ฟ้า"]);
+  });
+
   it("keeps each line in its spoken language and binds speakers independently of picture order", () => {
     const { prompt, references } = assembleShortDramaH3({
       overview: "Start on her reaction.",
@@ -117,28 +183,45 @@ describe("Thai short drama", () => {
       soundAndEditing: "Distant traffic and natural room tone.",
       references: [
         { name: "วิน", role: "character", description: "Win in blue plaid" },
-        { name: "ฟ้า", role: "character", description: "Fah in the ivory gown" },
+        { name: "ฟ้า", role: "character", characterName: "Fah", description: "A young woman with dark brown hair in a low bun. She wears an ivory satin bridal gown with floral straps, embroidery and a long train, plus a floral veil and pearl accessories." },
         { name: "รถตู้", role: "location", description: "Parked van" },
       ],
       shots: [
         { durationSec: 0.6, direction: "CU of lace.", dialogue: [] },
-        { durationSec: 4.4, direction: "Cut to Fah.", dialogue: [{ subject: 2, text: "ออกเลยค่ะ", language: "Thai", delivery: "in a low, steady voice" }] },
+        { durationSec: 4.4, direction: "Cut to Fah.", sound: "<Subject 1> gives a brief grunt as he heaves the bag up, beneath Fah's line.",
+          dialogue: [{ subject: 2, text: "ออกเลยค่ะ", language: "Thai", delivery: "in a low, steady voice" }] },
         { durationSec: 6, direction: "Reverse to Win.", dialogue: [{ subject: 1, text: "Where are we going?", language: "English", delivery: "" }] },
         { durationSec: 4, direction: "Cut to Fah.", dialogue: [{ subject: 2, text: "すぐわかるよ。", language: "Japanese", delivery: "in a firm voice" }] },
       ],
     });
     expect(references.map(ref => [ref.index, ref.name])).toEqual([[1, "วิน"], [2, "ฟ้า"], [3, "รถตู้"]]);
-    expect(prompt).toContain("<Subject 2>: <Picture 2>[Fah in the ivory gown]");
-    expect(prompt).toContain("<Subject 2> (S1) speaks only in [Shot 2], [Shot 4].");
-    expect(prompt).toContain("<Subject 2> (S1) says in a low, steady voice: <d>[Thai] ออกเลยค่ะ</d>");
-    expect(prompt).toContain("<Subject 1> (S2) says: <d>[English] Where are we going?</d>");
-    expect(prompt).toContain("<Subject 2> (S1) says in a firm voice: <d>[Japanese] すぐわかるよ。</d>");
-    expect(prompt).toContain("Keep all production directions unspoken.");
-    expect(prompt).not.toContain("Vocal direction:");
+    expect(prompt).toContain("<Subject 2>: <Picture 2>[Fah, a young woman with dark brown hair in a low bun. She wears an ivory satin bridal gown with floral straps, embroidery and a long train, plus a floral veil and pearl accessories.]");
+    expect(prompt).toContain("S1 is Fah, <Subject 2>.");
+    expect(prompt).toContain("<Subject 2> (S1): <d>[Thai] ออกเลยค่ะ</d>\nVocal direction: in a low, steady voice.");
+    expect(prompt).not.toContain("Finish before");
+    expect(prompt).toContain("<Subject 1> (S2): <d>[English] Where are we going?</d>");
+    expect(prompt).toContain("<Subject 2> (S1): <d>[Japanese] すぐわかるよ。</d>");
+    expect(prompt).toContain("Only the tagged dialogue is spoken.");
+    expect(prompt).toContain("Allow cued nonverbal sounds from the specified character.");
+    expect(prompt).toContain("Sound: <Subject 1> gives a brief grunt as he heaves the bag up, beneath Fah's line.");
+    expect(prompt.match(/<d>/g)).toHaveLength(3);
+    expect(prompt).toContain("FIXED BLOCKING AND SPEAKER LOCK");
     expect(usesLatinVideoPrompt(prompt)).toBe(true);
-    expect(prompt).toContain("[Shot 2] 00:00.600–00:05.000.");
-    expect(prompt).toContain("[Shot 4] 00:11.000–00:15.000.");
+    expect(prompt).toContain("[Shot 2] At 00:00.600,");
+    expect(prompt).toContain("[Shot 4] At 00:11.000,");
+    expect(prompt).toContain("End at 00:15.000.");
     expect(prompt).toContain("BACKGROUND ACTIVITY, SOUND AND EDITING");
+  });
+
+  it("reads camera details in the new shot headings and allows only exact spoken excerpts in vocal notes", () => {
+    expect(videoShotCameraDetails("[Shot 1] 00:00.000–00:01.000. 35 mm medium-wide shot, frontal angle, 1.25 m from the subject."))
+      .toEqual({ setup: "35 mm medium-wide shot", angle: "frontal", distance: "1.25" });
+    expect(videoShotCameraDetails("[Shot 2] At 00:01.000, cut to a 65 mm close-up, rear angle."))
+      .toMatchObject({ setup: "65 mm close-up", angle: "rear" });
+    const prompt = '<Subject 2> (S1): <d>[Thai] คุณ ฉันขอไปด้วย.</d>\nVocal direction: Soften “คุณ” and stress “ขอไปด้วย”.';
+    expect(usesLatinVideoPrompt(prompt)).toBe(true);
+    expect(usesLatinVideoPrompt(prompt.replace("“คุณ”", "“คำใหม่”"))).toBe(false);
+    expect(usesLatinVideoPrompt(prompt.replace("Vocal direction:", "Blocking:"))).toBe(false);
   });
 
   it("detects non-Latin text in references, directions and malformed dialogue tags", () => {

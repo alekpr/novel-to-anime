@@ -1,4 +1,4 @@
-import { countDramaDialogue } from "./dramaDialogue.js";
+import { countDramaDialogue, isSilentInsertedScene } from "./dramaDialogue.js";
 import { hasInvalidDramaScenes, isDramaClipDuration } from "./shortDrama.js";
 
 type ProductionScene = {
@@ -6,6 +6,7 @@ type ProductionScene = {
   dramaBeat?: unknown;
   estDurationSec?: unknown;
   shotsApproved?: unknown;
+  generatedDialogueRemoved?: unknown;
   clips?: readonly unknown[];
 };
 
@@ -28,8 +29,10 @@ export function episodeProductionProgress(scenes: readonly ProductionScene[], sh
   const shortDrama = dramaScenes.length > 0;
   const dramaSceneIds = new Set(dramaScenes.map(scene => String(scene._id)));
   const approvedDramaSceneIds = new Set(dramaScenes.filter(scene => scene.shotsApproved).map(scene => String(scene._id)));
-  const dialogueMissing = shortDrama && hasShots && !countDramaDialogue(shots.filter(shot => dramaSceneIds.has(String(shot.sceneId))));
-  const dialogueApproved = !shortDrama || countDramaDialogue(
+  const omissionAccepted = dramaScenes.some(scene => scene.generatedDialogueRemoved === true);
+  const approvedOmission = dramaScenes.some(scene => scene.generatedDialogueRemoved === true && scene.shotsApproved);
+  const dialogueMissing = shortDrama && hasShots && !omissionAccepted && !countDramaDialogue(shots.filter(shot => dramaSceneIds.has(String(shot.sceneId))));
+  const dialogueApproved = !shortDrama || approvedOmission || countDramaDialogue(
     shots.filter(shot => approvedDramaSceneIds.has(String(shot.sceneId))), true,
   ) > 0;
   const shotsApproved = hasShots && unreviewedDialogue === 0 &&
@@ -44,6 +47,8 @@ export function episodeProductionProgress(scenes: readonly ProductionScene[], sh
     ),
   }));
   const scenesWithClips = clipsByScene.filter(({ clips }) => clips.length > 0).length;
+  const hasSilentInsertedPrompt = clipsByScene.some(({ scene, clips }) =>
+    scene.shotsApproved && isSilentInsertedScene(scene) && clips.length > 0);
   const clipsHavePrompts = hasScenes && dialogueApproved && scenesWithClips === scenes.length &&
     clipsByScene.every(({ scene, clips }) =>
       !scene.dramaBeat || (clips.length === 1 && isDramaClipDuration(clips[0].durationSec) &&
@@ -51,7 +56,7 @@ export function episodeProductionProgress(scenes: readonly ProductionScene[], sh
     );
 
   return { hasScenes, scenesReady, hasShots, shotsApproved, dialogueMissing, dialogueApproved,
-    unreviewedDialogue, scenesWithClips, clipsHavePrompts };
+    unreviewedDialogue, scenesWithClips, clipsHavePrompts, hasSilentInsertedPrompt };
 }
 
 export function episodeProductionStatus(savedStatus: string, progress: ReturnType<typeof episodeProductionProgress>) {

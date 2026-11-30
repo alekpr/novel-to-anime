@@ -1,10 +1,13 @@
 import { Schema, model, Types } from "mongoose";
-import { CAMERA_FRAMINGS, DRAMA_CAMERA_ANGLES, PORTRAIT_LAYOUTS } from "../utils/dramaCamera.js";
+import { CAMERA_FRAMINGS, CAMERA_HEIGHTS, CAMERA_MOVEMENTS, CAMERA_TILTS, DRAMA_CAMERA_ANGLES, PORTRAIT_LAYOUTS } from "../utils/dramaCamera.js";
+import { OFFSCREEN_AUDIO_SOURCES } from "../utils/dramaDialogue.js";
 
 const dialogueLineSchema = new Schema({
   speakerId: { type: Types.ObjectId, ref: "Character" },
   lineTh: String,
   tone: String,
+  actionDuringSpeech: String,
+  audioSource: { type: String, enum: OFFSCREEN_AUDIO_SOURCES },
   source: { type: String, enum: ["original", "generated"], default: "original" },
   reviewed: { type: Boolean, default: false },
 }, { _id: false });
@@ -31,11 +34,17 @@ const shotSchema = new Schema({
     default: "medium",
   },
   camera: String,
+  cameraMovement: String,
+  cameraMovementType: { type: String, enum: CAMERA_MOVEMENTS },
+  narrativePurpose: String,
   cameraAngle: { type: String, enum: DRAMA_CAMERA_ANGLES },
   cameraSetup: {
     type: new Schema({
       focalLengthMm: { type: Number, required: true },
       framing: { type: String, enum: CAMERA_FRAMINGS, required: true },
+      depthOfField: { type: String, trim: true, maxlength: 400 },
+      height: { type: String, enum: CAMERA_HEIGHTS },
+      tilt: { type: String, enum: CAMERA_TILTS },
       subjectDistanceM: { type: Number, min: 0 },
     }, { _id: false }),
     default: undefined,
@@ -57,6 +66,7 @@ const shotSchema = new Schema({
   propIds: [{ type: Types.ObjectId, ref: "PropObject" }],
   direction: {
     type: new Schema({
+      carryIn: String,
       blocking: String,
       endBlocking: String,
       performance: String,

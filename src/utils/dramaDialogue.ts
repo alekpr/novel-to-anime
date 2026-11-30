@@ -1,14 +1,64 @@
 export const DRAMA_DIALOGUE_REQUIRED = "ตอนนี้ต้องมีช็อตที่มีบทพูดพร้อมผู้พูดและผ่านการอนุมัติอย่างน้อยหนึ่งช็อต";
 
+export function isSilentInsertedScene(scene: { dramaBeat?: unknown }) {
+  const beat = scene.dramaBeat;
+  return !!beat && typeof beat === "object" && "manualInsert" in beat && beat.manualInsert === true &&
+    "dialoguePurpose" in beat && beat.dialoguePurpose === "";
+}
+
+export const OFFSCREEN_AUDIO_SOURCES = ["phone", "offscreen"] as const;
+export type OffscreenAudioSource = typeof OFFSCREEN_AUDIO_SOURCES[number];
+export type AddedDramaLine = {
+  paragraph: number; position: "before" | "after"; speakerName: string; lineTh: string; audioSource?: OffscreenAudioSource;
+};
+
+export function plannedDramaDialogue(
+  source: readonly { idx: number; speaker: string; lineTh: string; audioSource?: OffscreenAudioSource }[],
+  added: readonly AddedDramaLine[],
+) {
+  const inserts = (position: AddedDramaLine["position"]) => added.filter(line => line.position === position).map(line => ({
+    idx: line.paragraph, speaker: line.speakerName, lineTh: line.lineTh, audioSource: line.audioSource, source: "generated" as const,
+  }));
+  return [...inserts("before"), ...source.map(line => ({ ...line, source: "original" as const })), ...inserts("after")]
+    .sort((a, b) => a.idx - b.idx);
+}
+
+export function isOffscreenAudioSource(value: unknown): value is OffscreenAudioSource {
+  return value === "phone" || value === "offscreen";
+}
+
 export function isSpokenLine(text: unknown): text is string {
   return typeof text === "string" && /[\p{L}\p{N}]/u.test(text);
 }
 
+export function hasSpecificActingCue(text: string) {
+  const cue = text.trim().replace(/[.!。]+$/u, "").trim();
+  return isSpokenLine(cue) && !/^(?:ปกติ|ธรรมชาติ|เป็นธรรมชาติ|เศร้า|โกรธ|ดีใจ|ตกใจ|กังวล|นิ่ง|natural(?:ly)?|normal(?:ly)?|neutral|sad|angry|happy|surprised|worried|calm|urgent)$/iu.test(cue);
+}
+
 const spokenWords = new Intl.Segmenter("th", { granularity: "word" });
+const endingLabels = new Set(["จบตอน", "end of episode"]);
 const scriptDirectionLabels = new Set([
-  "สถานที่", "เวลา", "อารมณ์", "จบตอน",
-  "location", "time", "time of day", "mood", "end of episode",
+  "สถานที่", "เวลา", "อารมณ์", "location", "time", "time of day", "mood", ...endingLabels,
 ]);
+
+function normalizeScriptLabel(label: string) {
+  return label.normalize("NFC").trim().toLowerCase().replace(/\s+/gu, " ");
+}
+
+export function hasScriptStoryContent(text: string | null | undefined) {
+  return (text ?? "").split(/\r?\n/u).some(line => {
+    const trimmed = line.trim();
+    if (!isSpokenLine(trimmed) || trimmed.startsWith("#")) return false;
+    const tagged = trimmed.match(/^\*\*([^*:]+):\*\*\s*(.*)$/u);
+    if (!tagged) return true;
+    const label = normalizeScriptLabel(tagged[1]);
+    if (endingLabels.has(label)) {
+      return isSpokenLine(tagged[2].replace(/\b(?:cut|fade) to black\b|ตัดดำ|เฟดดำ/giu, ""));
+    }
+    return !scriptDirectionLabels.has(label);
+  });
+}
 
 export function dramaSpeechSeconds(lines: readonly { lineTh?: unknown }[]): number {
   return lines.reduce((seconds, { lineTh }) => {
@@ -25,9 +75,35 @@ export function scriptedDramaDialogue(paragraphs: readonly { idx?: number | null
     ? Array.from(text.matchAll(/^[ \t]*\*\*([^*:\r\n]+):\*\*[ \t]*(.+)$/gmu), ([, speaker, lineTh]) =>
       ({ idx, speaker: speaker.trim(), lineTh: lineTh.trim() }))
     : []).filter(({ speaker, lineTh }) => {
-    const label = speaker.normalize("NFC").toLowerCase().replace(/\s+/gu, " ");
+    const label = normalizeScriptLabel(speaker);
     return label.length > 0 && !scriptDirectionLabels.has(label) && isSpokenLine(lineTh);
   });
+}
+
+type CastName = string | { name: string; aliases?: readonly string[] };
+
+export function resolveCastName(label: string, approvedCast: readonly CastName[]) {
+  const cast = approvedCast.map(entry => typeof entry === "string" ? { name: entry } : entry);
+  const name = normalizeScriptLabel(label);
+  const exact = cast.filter(entry => normalizeScriptLabel(entry.name) === name);
+  if (exact.length) return exact.length === 1 ? exact[0].name : undefined;
+  const aliases = cast.filter(entry => entry.aliases?.some(alias => normalizeScriptLabel(alias) === name));
+  if (aliases.length) return aliases.length === 1 ? aliases[0].name : undefined;
+  const role = /^(?:เพื่อน|ลูกน้อง|หัวหน้า|คนขับรถ|หมอ|พยาบาล|ตำรวจ|พี่ชาย|พี่สาว|น้องชาย|น้องสาว)$/u.test(name);
+  const related = cast.filter(entry => {
+    const full = normalizeScriptLabel(entry.name);
+    return full.startsWith(`${name}ของ`) || (role && full.startsWith(name));
+  });
+  return related.length === 1 ? related[0].name : undefined;
+}
+
+export function resolveScriptedSpeaker(label: string, approvedCast: readonly CastName[]) {
+  const annotated = label.match(/^(.+?)\s*[（(]\s*(ในสาย|ทางโทรศัพท์|ผ่านโทรศัพท์|นอกเฟรม|นอกจอ|offscreen|over the phone)\s*[）)]$/iu);
+  const name = (annotated?.[1] ?? label).trim();
+  const speaker = resolveCastName(name, approvedCast) ?? name;
+  if (!annotated) return { speaker };
+  const audioSource: OffscreenAudioSource = /นอกเฟรม|นอกจอ|offscreen/iu.test(annotated[2]) ? "offscreen" : "phone";
+  return { speaker, audioSource };
 }
 
 export function isImmediateScriptedReply(
@@ -36,21 +112,49 @@ export function isImmediateScriptedReply(
   return next.speaker !== previous.speaker && (next.idx === previous.idx || next.idx === previous.idx + 1);
 }
 
+const dialogueWords = (text: string) => text.normalize("NFC").replace(/\s+/gu, "");
+
+type PlannedDialogueTurn = {
+  speaker: string; lineTh: string; source: "original" | "generated"; audioSource?: OffscreenAudioSource;
+};
+
+export function splitMergedDramaDialogue(
+  expected: readonly PlannedDialogueTurn[], actual: { speaker: string; lineTh: string; audioSource?: OffscreenAudioSource },
+) {
+  const text = dialogueWords(actual.lineTh);
+  const turns = expected.map(turn => ({ ...turn, words: dialogueWords(turn.lineTh) }));
+  const sameSpeaker = (turn: PlannedDialogueTurn) => turn.speaker === actual.speaker && turn.audioSource === actual.audioSource;
+  if (turns.some(turn => sameSpeaker(turn) && turn.words === text)) return undefined;
+  let match: readonly PlannedDialogueTurn[] | undefined;
+  for (let start = 0; start < turns.length; start++) {
+    let position = 0;
+    for (let end = start; end < turns.length && sameSpeaker(turns[end]); end++) {
+      const { words } = turns[end];
+      if (!words || !text.startsWith(words, position)) break;
+      position += words.length;
+      if (position !== text.length) continue;
+      if (match) return undefined;
+      match = expected.slice(start, end + 1);
+      break;
+    }
+  }
+  return match;
+}
+
 export function matchScriptedDramaDialogue(
   expected: readonly { speaker: string; lineTh: string }[],
   actual: readonly { speaker: string; lineTh: string }[],
 ) {
-  const words = (text: string) => text.normalize("NFC").replace(/\s+/gu, "");
   const matches: { start: number; end: number }[] = [];
   let index = 0;
   for (const turn of expected) {
-    const text = words(turn.lineTh);
+    const text = dialogueWords(turn.lineTh);
     let matched = false;
     while (index < actual.length && !matched) {
       let end = index;
       let combined = "";
       while (end < actual.length && actual[end].speaker === turn.speaker) {
-        combined += words(actual[end++].lineTh);
+        combined += dialogueWords(actual[end++].lineTh);
         if (!text.startsWith(combined)) break;
         if (combined === text) {
           matched = true;
@@ -75,7 +179,8 @@ export function countDramaDialogue(shots: readonly {
     return count + (shot.dialogue ?? []).filter(line =>
       !!line && typeof line === "object" &&
       "lineTh" in line && isSpokenLine(line.lineTh) &&
-      "speakerId" in line && line.speakerId != null && cast.has(String(line.speakerId)) &&
+      "speakerId" in line && line.speakerId != null &&
+      (cast.has(String(line.speakerId)) || ("audioSource" in line && isOffscreenAudioSource(line.audioSource))) &&
       (!reviewedOnly || ("reviewed" in line && line.reviewed === true))
     ).length;
   }, 0);

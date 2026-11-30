@@ -1,5 +1,6 @@
 import { Types } from "mongoose";
 import { callStructured } from "../llm/client.js";
+import { checkAiCancellation } from "../llm/aiWork.js";
 import { loadPrompt } from "../llm/prompts.js";
 import { BibleExtractionResult, type LLMCharacterType, type LLMLocationType, type LLMPropObjectType } from "../schemas/llm.js";
 import { Character } from "../models/Character.js";
@@ -20,7 +21,7 @@ export async function runBibleExtraction(
 
   await Job.findByIdAndUpdate(jobId, { status: "running", progress: 0.1, statusMessage: "โหลดข้อมูลตัวละครและสถานที่ที่มีอยู่แล้วอยู่…" });
 
-  const existingChars = await Character.find({ projectId }).lean() as unknown as Array<BibleEntity & {
+  const existingChars = await Character.find({ projectId, status: { $ne: "merged" } }).lean() as unknown as Array<BibleEntity & {
     personality?: string; age?: string; appearance?: Record<string, unknown>;
     outfits?: Array<{ name: string }>; appearanceBlock?: string; characterSheetPrompt?: string; voice?: Record<string, unknown>;
   }>;
@@ -33,7 +34,7 @@ export async function runBibleExtraction(
   } | null;
   const existingFactions = project?.factions ?? [];
 
-  const existingProps = await PropObject.find({ projectId }, { name: 1, aliases: 1 }).lean() as unknown as Array<{ name: string; aliases: string[] }>;
+  const existingProps = await PropObject.find({ projectId, referenceOnly: { $ne: true } }, { name: 1, aliases: 1 }).lean() as unknown as Array<{ name: string; aliases: string[] }>;
 
   const bibleContext = buildBibleContext(
     existingChars.map((c) => ({
@@ -61,6 +62,7 @@ export async function runBibleExtraction(
   });
 
   await Job.findByIdAndUpdate(jobId, { progress: 0.6, statusMessage: "บันทึกข้อมูลลงฐานข้อมูล…" });
+  checkAiCancellation();
 
   await mergeCharacters(projectId, episode.number, data.characters, existingChars);
   await mergeLocations(projectId, episode.number, data.locations, existingLocs);
@@ -271,23 +273,17 @@ async function mergeProps(
       )?._id)
       .filter(Boolean) as Types.ObjectId[];
 
-    await PropObject.findOneAndUpdate(
-      { projectId, name: prop.name },
-      {
-        $set: {
-          category: prop.category,
-          description: prop.description,
-          visualPrompt: prop.visualPrompt,
-          significance: prop.significance,
-          ownedBy,
-        },
-        $addToSet: {
-          aliases: { $each: prop.aliases },
-          episodes: epNumber,
-        },
-      },
-      { upsert: true, new: true }
-    );
+    const identity = { projectId, name: prop.name };
+    try {
+      await PropObject.findOneAndUpdate({ ...identity, manualEntry: { $ne: true }, referenceOnly: { $ne: true } }, {
+        $set: { category: prop.category, description: prop.description, visualPrompt: prop.visualPrompt, significance: prop.significance, ownedBy },
+        $addToSet: { aliases: { $each: prop.aliases }, episodes: epNumber },
+      }, { upsert: true, new: true });
+    } catch (error) {
+      if (!error || typeof error !== "object" || !("code" in error) || error.code !== 11000) throw error;
+      // A manually entered item keeps its user-authored details. Link the episode if it is a prop.
+      await PropObject.updateOne({ ...identity, manualEntry: true, referenceOnly: { $ne: true } }, { $addToSet: { episodes: epNumber } });
+    }
   }
 }
 
@@ -310,7 +306,7 @@ async function mergeFactions(
   }
   for (const f of toUpdate) {
     await Project.findOneAndUpdate(
-      { _id: projectId, "factions.name": f.name },
+      { _id: projectId, factions: { $elemMatch: { name: f.name, manualEntry: { $ne: true } } } },
       { $set: { "factions.$.costumeDescription": f.costumeDescription, "factions.$.costumePrompt": f.costumePrompt } }
     );
   }

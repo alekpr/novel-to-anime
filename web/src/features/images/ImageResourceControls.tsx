@@ -10,6 +10,36 @@ const folderMessages: Partial<Record<EpisodeImageResources['folderStatus'], stri
   unavailable: 'เปิดโฟลเดอร์งานไม่ได้ กรุณาตรวจตำแหน่งหรือเลือกโฟลเดอร์อีกครั้ง',
 }
 
+export function hasUnattachedImage(slotKeys: readonly string[], resources: EpisodeImageResources) {
+  return !resources.isLoading && !resources.loadFailed && slotKeys.some(key => !resources.references[key])
+}
+
+export function RefStatusBadges({ slotKeys, resources }: { slotKeys: string[]; resources: EpisodeImageResources }) {
+  if (resources.isLoading) return null
+  let ready = 0
+  let pending = 0
+  let missing = 0
+  let unavailable = 0
+  for (const key of slotKeys) {
+    const reference = resources.references[key]
+    if (!reference) missing++
+    else if (reference.status !== 'ready') unavailable++
+    else if (reference.refUpdated) ready++
+    else pending++
+  }
+  const items = [
+    { count: resources.loadFailed ? 0 : missing, icon: '⚠', text: 'ยังไม่ได้แนบรูป', color: 'border border-orange-400 bg-orange-100 text-orange-800 font-semibold' },
+    { count: unavailable, icon: '!', text: 'เปิดรูปไม่ได้', color: 'bg-red-50 text-red-700 font-medium' },
+    { count: pending, icon: '!', text: 'รออัปเดต Ref', color: 'bg-amber-100 text-amber-900 font-medium' },
+    { count: ready, icon: '✓', text: 'อัปเดต Ref แล้ว', color: 'bg-green-100 text-green-800 font-medium' },
+  ]
+  return items.filter(item => item.count > 0).map(item => (
+    <span key={item.text} className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs ${item.color}`}>
+      <span aria-hidden="true">{item.icon}</span>{item.text}{slotKeys.length > 1 && ` ${item.count}`}
+    </span>
+  ))
+}
+
 export function ImageWorkspaceControls({ resources }: { resources: EpisodeImageResources }) {
   const [mode, setMode] = useState<'closed' | 'choose' | 'create'>('closed')
   const [name, setName] = useState('')
@@ -52,6 +82,9 @@ export function ImageWorkspaceControls({ resources }: { resources: EpisodeImageR
         </div>
       )}
       {resources.footagesStatus === 'ready' && <p className="text-xs text-slate-600">วิดีโอบันทึกใน {resources.folderName} / Footages</p>}
+      {resources.pendingUpdates > 0 && (
+        <p role="status" className="text-sm text-amber-800">แนบแล้ว {resources.pendingUpdates} รูปที่ยังรออัปเดต Ref</p>
+      )}
       {resources.loadFailed && <p role="alert" className="text-sm text-red-700">โหลดข้อมูลภาพอ้างอิงไม่สำเร็จ</p>}
       {resources.isLoading && <p role="status" className="text-sm text-slate-600">กำลังตรวจภาพอ้างอิง…</p>}
       {!resources.supported ? (
@@ -163,6 +196,7 @@ export function ImageResourceSlot({ slotKey, resources }: { slotKey: string; res
       return Promise.all([
         qc.invalidateQueries({ queryKey: ['characters', projectId] }),
         qc.invalidateQueries({ queryKey: ['locations', projectId] }),
+        qc.invalidateQueries({ queryKey: ['props', projectId] }),
         ...promptUpdates.map(update => qc.invalidateQueries({ queryKey: ['scene-clips', update.sceneId] })),
         ...[...episodeIds].flatMap(id => [
           qc.invalidateQueries({ queryKey: ['scenes', id] }),
@@ -171,23 +205,28 @@ export function ImageResourceSlot({ slotKey, resources }: { slotKey: string; res
         ...(episodeIds.size > 0 ? [qc.invalidateQueries({ queryKey: ['episodes', projectId] })] : []),
       ])
     },
+    onSettled: () => qc.invalidateQueries({ queryKey: ['image-workspace', projectId] }),
   })
   const busy = resources.busy !== null || updateRef.isPending
   const promptUpdates = updateRef.data?.promptUpdates ?? []
   const failed = promptUpdates.filter(update => update.error)
-  const updated = promptUpdates.length - failed.length
+  const deferred = promptUpdates.filter(update => update.needsRefresh)
+  const updated = promptUpdates.length - failed.length - deferred.length
   return (
     <div className="mt-2 flex flex-wrap items-start gap-3 rounded-lg border bg-white p-3">
       {file && <ReferenceImagePreview file={file} />}
       <div className="min-w-0 flex-1 basis-40 space-y-2">
         <div>
-          <p className="text-xs font-medium">ภาพอ้างอิง</p>
-          <p className={`mt-0.5 break-words text-xs ${reference?.status === 'ready' ? 'text-green-700' : reference ? 'text-amber-800' : 'text-slate-500'}`}>
-            {reference?.status === 'ready' ? `✔ ${reference.name}`
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-xs font-medium">ภาพอ้างอิง</p>
+            <RefStatusBadges slotKeys={[slotKey]} resources={resources} />
+          </div>
+          {reference && <p className={`mt-0.5 break-words text-xs ${reference.status === 'ready' ? 'text-slate-700' : 'text-amber-800'}`}>
+            {reference.status === 'ready' ? reference.name
               : reference?.status === 'missing' ? `หาไฟล์ไม่เจอ · ${reference.name}`
               : reference?.status === 'permission' ? `รอสิทธิ์เปิดไฟล์ · ${reference.name}`
-              : reference ? `เปิดไฟล์ไม่ได้ · ${reference.name}` : 'ยังไม่ได้เลือกภาพ'}
-          </p>
+              : `เปิดไฟล์ไม่ได้ · ${reference.name}`}
+          </p>}
         </div>
         {resources.error?.target === slotKey && <p role="alert" className="text-xs text-red-700">{resources.error.message}</p>}
         <div className="flex flex-wrap items-center gap-2">
@@ -201,7 +240,7 @@ export function ImageResourceSlot({ slotKey, resources }: { slotKey: string; res
           </button>
           {file && (
             <button type="button" className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
-              title="วิเคราะห์ภาพและสร้าง Video Prompt ใหม่สำหรับซีนที่ใช้ภาพนี้" disabled={busy || updatingRef} onClick={() => updateRef.mutate()}>
+              title="วิเคราะห์และบันทึกภาพอ้างอิง พร้อมตรวจพรอมป์ที่ใช้ภาพนี้" disabled={busy || updatingRef} onClick={() => updateRef.mutate()}>
               อัปเดต Ref
             </button>
           )}
@@ -213,17 +252,20 @@ export function ImageResourceSlot({ slotKey, resources }: { slotKey: string; res
         {updateRef.isPending && (
           <p role="status" className="flex items-center gap-2 text-xs text-blue-700">
             <span aria-hidden="true" className="size-3 animate-spin rounded-full border-2 border-current border-r-transparent" />
-            กำลังอ่านภาพและรีเฟรช Video Prompt ของซีนที่ใช้ภาพนี้…
+            กำลังอ่านภาพและตรวจ Video Prompt ที่ใช้ภาพนี้…
           </p>
         )}
         {updateRef.isError && <p role="alert" className="text-xs text-red-700">{updateRef.error.message}</p>}
-        {updateRef.isSuccess && (
+        {updateRef.isSuccess && reference?.status === 'ready' && reference.refUpdated && (
           <p role="status" className="text-xs text-green-700">
             อัปเดต Ref แล้ว
             {updated > 0 && ` · Video Prompt ใหม่ ${updated} ซีน ดูได้ในขั้น 7`}
             {promptUpdates.length === 0 && ' · ยังไม่มี Video Prompt ที่ใช้ภาพนี้'}
           </p>
         )}
+        {deferred.length > 0 && <p role="status" className="text-xs text-amber-800">
+          ใช้ภาพหลักแล้ว · สร้างพรอมป์ใหม่ในขั้น 6 สำหรับ {deferred.map(update => update.sceneCode).join(', ')}
+        </p>}
         {failed.length > 0 && (
           <ul role="alert" className="space-y-0.5 text-xs text-amber-800">
             {failed.map(update => (

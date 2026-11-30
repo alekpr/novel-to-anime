@@ -2,14 +2,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import type { EpisodeStatusResult } from '../../hooks/useEpisodeStatus'
 import { charactersApi, locationsApi, propsApi } from '../../lib/api'
-import { characterImageKey, locationImageKey, outfitImageKeys, propImageKey } from '../../../../src/utils/imageReferenceKeys'
+import { characterImageKey, characterReferenceKeys, locationImageKey, outfitImageKeys, previousCharacterReferenceKeys, propImageKey } from '../../../../src/utils/imageReferenceKeys'
 export { characterImageKey, locationImageKey, outfitImageKeys, propImageKey }
 import {
-  chooseImageReference, chooseImageWorkspace, grantImageAccess, inspectImageWorkspace,
+  chooseImageReference, chooseImageWorkspace, copyImageReferenceLinks, grantImageAccess, inspectImageWorkspace,
   supportsImageFolders, unlinkImageReference,
 } from './imageResourceStore'
 
-export function useImageResources(projectId: string, bible: EpisodeStatusResult['bible'] | undefined, enabled: boolean) {
+export function useImageResources(projectId: string, bible: EpisodeStatusResult['bible'] | undefined, enabled: boolean, includeBibleCatalog = false) {
   const qc = useQueryClient()
   const operation = useRef(false)
   const [busy, setBusy] = useState<string | null>(null)
@@ -34,14 +34,32 @@ export function useImageResources(projectId: string, bible: EpisodeStatusResult[
   const locs = (allLocs ?? []).filter(loc => bible?.locationIds.includes(loc._id))
   const props = allProps ?? []
   const keys = [
-    ...chars.flatMap(char => char.outfits?.length ? outfitImageKeys(char) : [characterImageKey(char._id)]),
+    ...chars.flatMap(characterReferenceKeys),
     ...locs.map(loc => locationImageKey(loc._id)),
-    ...props.map(p => propImageKey(p._id)),
+    ...props.filter(p => !p.referenceOnly).map(p => propImageKey(p._id)),
   ].sort()
+  const workspaceKeys = [...new Set([
+    ...keys, ...props.filter(p => p.referenceOnly).map(p => propImageKey(p._id)),
+    ...(includeBibleCatalog ? (allChars ?? []).flatMap(characterReferenceKeys) : []),
+    ...(includeBibleCatalog ? (allChars ?? []) : chars).flatMap(previousCharacterReferenceKeys),
+    ...(includeBibleCatalog ? (allLocs ?? []).map(loc => locationImageKey(loc._id)) : []),
+  ])].sort()
   const queryPrefix = ['image-workspace', projectId]
   const query = useQuery({
-    queryKey: [...queryPrefix, keys],
-    queryFn: () => inspectImageWorkspace(projectId, keys),
+    queryKey: [...queryPrefix, workspaceKeys],
+    queryFn: async () => {
+      const state = await inspectImageWorkspace(projectId, workspaceKeys)
+      const fallbacks = (includeBibleCatalog ? allChars ?? [] : chars).flatMap(char => {
+        if (!char.singleImageReference) return []
+        const [to] = characterReferenceKeys(char)
+        if (state.workspace?.references[to] || state.workspace?.referenceSelections?.[to]) return []
+        const from = previousCharacterReferenceKeys(char).find(key => state.references[key]?.status === 'ready')
+        return from ? [{ from, to }] : []
+      })
+      if (!fallbacks.length) return state
+      await copyImageReferenceLinks(projectId, fallbacks)
+      return inspectImageWorkspace(projectId, workspaceKeys)
+    },
     enabled: enabled && supportsImageFolders,
     refetchInterval: query => query.state.data?.workspace ? 3000 : false,
     refetchOnMount: 'always',
@@ -51,7 +69,12 @@ export function useImageResources(projectId: string, bible: EpisodeStatusResult[
   const data = query.data
   const workspace = data?.workspace
   const references = data?.references ?? {}
-  const ready = keys.filter(key => references[key]?.status === 'ready').length
+  const attached = keys.filter(key => references[key]?.status === 'ready')
+  const ready = attached.filter(key => {
+    const reference = references[key]
+    return reference?.status === 'ready' && reference.refUpdated
+  }).length
+  const pendingUpdates = attached.length - ready
   const missing = keys.filter(key => references[key]?.status === 'missing').length
   const listsReady = !!allChars && !!allLocs && !!bible &&
     chars.length === bible.characterIds.length && locs.length === bible.locationIds.length
@@ -84,9 +107,10 @@ export function useImageResources(projectId: string, bible: EpisodeStatusResult[
   }
 
   return {
-    projectId, chars, locs, props, total: keys.length, ready, missing, complete, references,
+    projectId, chars, locs, props, catalogChars: allChars ?? [], catalogLocs: allLocs ?? [],
+    total: keys.length, ready, pendingUpdates, missing, complete, references,
     supported: supportsImageFolders,
-    isLoading: enabled && ((!!bible && ((!allChars && !charsFailed) || (!allLocs && !locsFailed))) || query.isLoading),
+    isLoading: enabled && ((!!bible && ((!allChars && !charsFailed) || (!allLocs && !locsFailed) || (!allProps && !propsFailed))) || query.isLoading),
     loadFailed: charsFailed || locsFailed || propsFailed || query.isError,
     folderName: workspace?.folder.name,
     workspaceId: workspace?.workspaceId,

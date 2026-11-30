@@ -1,0 +1,124 @@
+import { z } from "zod";
+import type { StructuredRepair } from "../llm/client.js";
+import { loadPrompt } from "../llm/prompts.js";
+
+const patchResult = z.object({
+  patches: z.array(z.object({ index: z.number().int().nonnegative(), changes: z.record(z.unknown()) }).strict()),
+}).strict();
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function repairFields(path: (string | number)[], message: string) {
+  switch (path[0]) {
+    case "cameraSetup":
+      if (path[1] === "depthOfField") return ["cameraSetup.depthOfField"];
+      if (path[1] === "focalLengthMm") return ["cameraSetup.focalLengthMm"];
+      if (path[1] === "framing") return /receiving phone/u.test(message)
+        ? ["cameraSetup.framing", "camera", "portraitFraming", "action"]
+        : ["cameraSetup.framing", "camera", "portraitFraming", "shotType"];
+      if (path[1] === "height" || path[1] === "tilt") return [`cameraSetup.${path[1]}`];
+      return ["cameraSetup", "camera"];
+    case "cameraAngle": return ["cameraAngle", "camera"];
+    case "camera": return /same physical angle/u.test(message) ? ["camera", "cameraAngle"] : ["camera"];
+    case "cameraMovement": return ["cameraMovement"];
+    case "cameraMovementType": return ["cameraMovementType", "cameraMovement"];
+    case "narrativePurpose": return ["narrativePurpose"];
+    case "portraitFraming": return ["portraitFraming", "cameraSetup.framing", "camera", "shotType"];
+    case "direction": return typeof path[1] === "string" && ["carryIn", "blocking", "endBlocking", "performance", "cut", "backgroundActivity"].includes(path[1])
+      ? [`direction.${path[1]}`] : ["direction"];
+    case "emotion": return ["emotion"];
+    case "action": return ["action"];
+    case "characterNames": return ["characterNames", "portraitFraming"];
+    case "dialogue": return message.includes("phoneCallerLocation") ? [] : typeof path[1] === "number" || /must have source|audioSource|must remain visible/u.test(message)
+      ? ["dialogue", "characterNames", "portraitFraming"] : [];
+    default: return [];
+  }
+}
+
+function sameSpokenLines(current: unknown, patched: unknown) {
+  if (!Array.isArray(current) || !Array.isArray(patched) || current.length !== patched.length) return false;
+  return patched.every((item, index) => {
+    const previous = record(current[index]);
+    const replacement = record(item);
+    return previous && replacement && previous.lineTh === replacement.lineTh && previous.speakerName === replacement.speakerName;
+  });
+}
+
+function shotBoundary(value: unknown, end: boolean) {
+  const shot = record(value);
+  if (!shot) return undefined;
+  const direction = record(shot.direction);
+  return { cameraAngle: shot.cameraAngle, blocking: end ? direction?.endBlocking ?? direction?.blocking : direction?.blocking };
+}
+
+export function planShotRepair(candidate: unknown, issues: readonly z.ZodIssue[], context: {
+  durationSec: number; aspectRatio: string; previousCut?: string; nextCut?: string; cast: string[];
+  revision?: { feedback: string; referenceLabels?: string[]; savedShots: readonly unknown[] };
+}): StructuredRepair | undefined {
+  const plan = record(candidate);
+  const shots: unknown = plan?.shots;
+  if (!plan || !Array.isArray(shots) || !issues.length) return;
+  const targets = new Map<number, { fields: Set<string>; errors: string[] }>();
+  for (const { path, message } of issues) {
+    const [root, index, ...field] = path;
+    if (root !== "shots" || typeof index !== "number" || !record(shots[index])) return;
+    const fields = repairFields(field, message);
+    if (!fields.length) return;
+    const target = targets.get(index) ?? { fields: new Set<string>(), errors: [] };
+    fields.forEach(key => target.fields.add(key));
+    target.errors.push(`${field.join(".")}: ${message}`);
+    targets.set(index, target);
+  }
+
+  const { revision } = context;
+  return {
+    system: `ซ่อมเฉพาะช่องที่ระบุในแผนช็อตละคร ให้ภาพและ Blocking ต่อเนื่องตามเฟรมข้างเคียง คงบทพูด ระยะเวลา ตำแหน่งคน ทิศมอง และพร็อพ ถ้ามีภาพแนบ ใช้เฉพาะรายละเอียดที่เกี่ยวข้องกับคำขอ ภาพมุมอื่นใช้อ้างอิงตำแหน่งจริงได้โดยไม่ต้องเลียนมุมกล้องของภาพ หากต้องเติมระยะชัด ให้บอกสิ่งที่คมและสิ่งที่นุ่มตามขนาดภาพที่มี ส่ง JSON เท่านั้น\n\n${loadPrompt("vehicle-continuity.txt")}`,
+    keepImage: !!revision?.referenceLabels?.length,
+    user: JSON.stringify({
+      format: 'Return {"patches":[{"index":0,"changes":{"cameraSetup.depthOfField":"..."}}]}. Use each supplied index once. Use the exact allowed field names including dots. If allowed to fill the whole cameraSetup, include focalLengthMm, framing and depthOfField.',
+      durationSec: context.durationSec,
+      frame: context.aspectRatio,
+      feedback: revision?.feedback,
+      referenceTilesInOrder: revision?.referenceLabels,
+      allowedCast: context.cast,
+      targets: [...targets].map(([index, target]) => ({
+        index, allowedFields: [...target.fields], errors: target.errors,
+        shot: shots[index],
+        savedCamera: revision?.savedShots.length === shots.length ? revision.savedShots[index] : undefined,
+        previousEnd: index === 0 ? context.previousCut : shotBoundary(shots[index - 1], true),
+        nextStart: index === shots.length - 1 ? context.nextCut : shotBoundary(shots[index + 1], false),
+      })),
+    }),
+    maxTokens: Math.min(16000, 3000 + targets.size * 1300),
+    merge: response => {
+      const { patches } = patchResult.parse(response);
+      const seen = new Set<number>();
+      const updatedShots = [...shots];
+      if (patches.length !== targets.size) throw new Error("Return one patch per listed index.");
+      for (const { index, changes } of patches) {
+        const target = targets.get(index);
+        if (!target || seen.has(index) || !Object.keys(changes).length ||
+            Object.keys(changes).some(key => !target.fields.has(key))) {
+          throw new Error("Use each listed index once and change only its allowed fields.");
+        }
+        seen.add(index);
+        const shot = { ...record(shots[index]) };
+        for (const [key, value] of Object.entries(changes)) {
+          if (key.startsWith("direction.") || key.startsWith("cameraSetup.")) {
+            const [parent, child] = key.split(".");
+            shot[parent] = { ...record(shot[parent]), [child]: value };
+          } else {
+            if (key === "dialogue" && !sameSpokenLines(shot.dialogue, value)) {
+              throw new Error("Keep the exact words, speakers and order. Change only planning metadata in dialogue.");
+            }
+            shot[key] = value;
+          }
+        }
+        updatedShots[index] = shot;
+      }
+      return { ...plan, shots: updatedShots };
+    },
+  };
+}

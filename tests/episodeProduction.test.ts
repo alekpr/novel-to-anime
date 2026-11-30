@@ -30,6 +30,15 @@ describe("episode production status", () => {
     expect(episodeProductionStatus("shots_review", episodeProductionProgress(withStale, shots))).toBe("prompts_pending");
   });
 
+  it("tracks a ready silent insert for Stage 7 without treating it as episode dialogue", () => {
+    const inserted = { _id: "inserted", dramaBeat: { manualInsert: true, dialoguePurpose: "" },
+      estDurationSec: 6, shotsApproved: true, clips: [{ durationSec: 6, videoPrompt: "The door closes." }] };
+    const progress = episodeProductionProgress([scenes[0], inserted], [{ sceneId: "inserted", dialogue: [] }]);
+    expect(progress.dialogueApproved).toBe(false);
+    expect(progress.hasSilentInsertedPrompt).toBe(true);
+    expect(progress.scenesWithClips).toBe(1);
+  });
+
   it("reports shot review when a scene still needs approval or a dialogue line is unreviewed", () => {
     const unapproved = [withPrompts[0], { ...withPrompts[1], shotsApproved: false }];
     expect(episodeProductionStatus("shots_review", episodeProductionProgress(unapproved, shots))).toBe("shots_review");

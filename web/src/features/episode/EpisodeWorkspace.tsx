@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import { EpisodeStepper } from '../../components/EpisodeStepper'
 import { AiProviderBadge } from '../../components/AiProviderBadge'
+import { ThemeSwitcher } from '../../components/ThemeSwitcher'
 import { NextActionBar } from '../../components/NextActionBar'
 import { ClipsStep } from '../clips/ClipsStep'
 import { ExportStep } from '../export/ExportStep'
@@ -15,6 +16,7 @@ import { ShotsStep } from '../shots/ShotsStep'
 import { VideoPromptsStep } from '../video/VideoPromptsStep'
 import { useEpisodeStatus } from '../../hooks/useEpisodeStatus'
 import { episodesApi, projectsApi } from '../../lib/api'
+import { changeAiTab } from '../../lib/aiWork'
 import type { StepStatus } from '../../hooks/useEpisodeStatus'
 
 type StepKey = 'import' | 'bible' | 'scenes' | 'shots' | 'images' | 'clips' | 'video' | 'export'
@@ -22,10 +24,10 @@ type StepKey = 'import' | 'bible' | 'scenes' | 'shots' | 'images' | 'clips' | 'v
 const STEPS: { key: StepKey; label: string }[] = [
   { key: 'import',  label: 'นำเข้า' },
   { key: 'bible',   label: 'Bible' },
-  { key: 'scenes',  label: 'Scenes' },
+  { key: 'scenes',  label: 'Clips' },
   { key: 'shots',   label: 'Shots' },
   { key: 'images',  label: 'ภาพ Prompt' },
-  { key: 'clips',   label: 'Clips' },
+  { key: 'clips',   label: 'Data Prompt' },
   { key: 'video',   label: 'Video Prompt' },
   { key: 'export',  label: 'Export' },
 ]
@@ -33,8 +35,8 @@ const STEPS: { key: StepKey; label: string }[] = [
 const NEXT_MSG: Record<StepKey, string> = {
   import:  'วางข้อความนิยายแล้วกด "บันทึก"',
   bible:   'ตรวจและอนุมัติตัวละครกับสถานที่ที่ใช้ในตอนนี้',
-  scenes:  'ตรวจ scenes แล้วกด "ไปขั้น Shots"',
-  shots:   'ตรวจมุมกล้อง การแสดง และบทพูด แล้วกดอนุมัติ All ของแต่ละซีน',
+  scenes:  'ตรวจแผนและเวลาของคลิป แล้วไปแบ่งช็อตในขั้น 4',
+  shots:   'ตรวจว่าช็อตรวมได้ตามเวลาคลิป แล้วตรวจมุมกล้อง การแสดง และบทพูดก่อนอนุมัติ',
   images:  'เชื่อมไฟล์ภาพอ้างอิงของตัวละคร ชุด และสถานที่ที่ท้ายพรอมป์',
   clips:   'สร้างพรอมป์รายคลิปหรือทั้งตอน',
   video:   'เชื่อมภาพจากขั้น 5 แล้วส่งสร้างวิดีโอทีละคลิปใน RunningHub',
@@ -158,7 +160,8 @@ export function EpisodeWorkspace({ projectId }: Props) {
   const { data: statusData, isError: statusLoadFailed } = useEpisodeStatus(episodeId)
   const imagesStep = statusData?.steps.find(item => item.key === 'images')
   const imageResources = useImageResources(projectId, statusData?.bible,
-    !!episodeId && (step === 'images' || (!!imagesStep && imagesStep.status !== 'locked')),
+    !!episodeId && (step === 'bible' || step === 'shots' || step === 'images' || (!!imagesStep && imagesStep.status !== 'locked')),
+    step === 'bible' || step === 'shots' || step === 'images' || step === 'clips' || step === 'video',
   )
   const imagesStatus: StepStatus = !imagesStep || imagesStep.status === 'locked' ? 'locked'
     : imageResources.complete ? 'approved'
@@ -192,11 +195,11 @@ export function EpisodeWorkspace({ projectId }: Props) {
 
   function goNext() {
     const idx = STEPS.findIndex(s => s.key === step)
-    if (idx < STEPS.length - 1) setStep(STEPS[idx + 1].key)
+    if (idx < STEPS.length - 1) changeAiTab(() => setStep(STEPS[idx + 1].key))
   }
   function goBack() {
     const idx = STEPS.findIndex(s => s.key === step)
-    if (idx > 0) setStep(STEPS[idx - 1].key)
+    if (idx > 0) changeAiTab(() => setStep(STEPS[idx - 1].key))
   }
 
   const currentIdx = STEPS.findIndex(s => s.key === step)
@@ -204,21 +207,23 @@ export function EpisodeWorkspace({ projectId }: Props) {
   const isLast = currentIdx === STEPS.length - 1
   const scenesCanContinue = step !== 'scenes' || stepStatuses[currentIdx + 1] !== 'locked'
   const bibleCanContinue = step !== 'bible' || stepStatuses[currentIdx] === 'approved'
+  const refsCanContinue = step !== 'images' || imageResources.pendingUpdates === 0
 
   return (
     <div className="flex flex-col h-screen">
       {/* Header */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b bg-white px-4 py-2">
-        <a href="/" className="text-blue-600 hover:underline text-sm">◀ โปรเจกต์</a>
+        <a href="/" onClick={event => { event.preventDefault(); changeAiTab(() => { window.location.href = '/' }) }} className="text-blue-600 hover:underline text-sm">◀ โปรเจกต์</a>
         <span className="text-gray-400">/</span>
         <span className="font-medium text-sm">
           {episode ? `EP${episode.number} – ${episode.title}` : 'Episode'}
         </span>
         <div className="ml-auto flex shrink-0 items-center gap-3">
           <AiProviderBadge />
+          <ThemeSwitcher />
           <button onClick={() => setShowProjectSettings(true)}
             className="text-xs text-gray-400 hover:text-gray-600">⚙ Project</button>
-          <a href="/settings" className="text-xs text-gray-400 hover:text-gray-600">⚙ Settings</a>
+          <a href="/settings" onClick={event => { event.preventDefault(); changeAiTab(() => { window.location.href = '/settings' }) }} className="text-xs text-gray-400 hover:text-gray-600">⚙ Settings</a>
         </div>
       </div>
 
@@ -226,12 +231,12 @@ export function EpisodeWorkspace({ projectId }: Props) {
       <EpisodeStepper
         steps={STEPS.map((s, i) => ({ label: s.label, status: stepStatuses[i] }))}
         current={currentIdx}
-        onSelect={(i) => setStep(STEPS[i].key)}
+        onSelect={(i) => { if (step !== STEPS[i].key) changeAiTab(() => setStep(STEPS[i].key)) }}
       />
       {step !== 'images' && imageResources.missing > 0 && (
         <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">
           หาไฟล์ภาพอ้างอิงของตอนนี้ไม่เจอ {imageResources.missing} รายการ
-          <button type="button" onClick={() => setStep('images')} className="font-medium underline">ดูภาพอ้างอิง</button>
+          <button type="button" onClick={() => changeAiTab(() => setStep('images'))} className="font-medium underline">ดูภาพอ้างอิง</button>
         </div>
       )}
 
@@ -252,22 +257,24 @@ export function EpisodeWorkspace({ projectId }: Props) {
         ))}
         {step === 'bible' && episodeId && (
           <BibleStep projectId={projectId} episodeId={episodeId} statusData={statusData}
-            statusLoadFailed={statusLoadFailed} onDone={goNext} />
+            statusLoadFailed={statusLoadFailed} resources={imageResources} onDone={goNext} />
         )}
         {step === 'scenes' && episodeId && (
           <ScenesStep
+            projectId={projectId}
             episodeId={episodeId}
             key={episodeId}
             savedTargetDurationSec={episode?.targetDurationSec}
-            onSelectScene={(id) => { setSelectedSceneId(id); setStep('shots') }}
+            onSelectScene={(id) => changeAiTab(() => { setSelectedSceneId(id); setStep('shots') })}
+            onSceneDeleted={id => setSelectedSceneId(current => current === id ? undefined : current)}
             onDone={goNext}
           />
         )}
         {step === 'shots' && episodeId && (
-          <ShotsStep episodeId={episodeId} initialSceneId={selectedSceneId} />
+          <ShotsStep episodeId={episodeId} episodeNumber={episode?.number} initialSceneId={selectedSceneId} imageResources={imageResources} />
         )}
         {step === 'images' && episodeId && (
-          <ImagePromptsStep projectId={projectId} currentEp={episode?.number ?? 0} resources={imageResources} />
+          <ImagePromptsStep key={episodeId} projectId={projectId} currentEp={episode?.number ?? 0} resources={imageResources} />
         )}
         {step === 'clips' && episodeId && (
           <ClipsStep episodeId={episodeId} resources={imageResources} />
@@ -276,7 +283,7 @@ export function EpisodeWorkspace({ projectId }: Props) {
           <div hidden={step !== 'video'}>
             <VideoPromptsStep key={episodeId} episodeId={episodeId} episodeNumber={episode.number}
               projectId={projectId} resources={imageResources} visible={step === 'video'}
-              onImages={() => setStep('images')} />
+              onImages={() => changeAiTab(() => setStep('images'))} />
           </div>
         )}
         {step === 'export' && episodeId && (
@@ -286,10 +293,10 @@ export function EpisodeWorkspace({ projectId }: Props) {
 
       {/* Next action bar */}
       <NextActionBar
-        message={NEXT_MSG[step]}
+        message={refsCanContinue ? NEXT_MSG[step] : 'กดอัปเดต Ref ให้ครบทุกรูปที่แนบไว้'}
         onBack={!isFirst ? goBack : undefined}
         onNext={!isLast && step !== 'import' && scenesCanContinue ? goNext : undefined}
-        nextDisabled={!bibleCanContinue}
+        nextDisabled={!bibleCanContinue || !refsCanContinue}
       />
       {showProjectSettings && (
         <ProjectSettingsDialog projectId={projectId} onClose={() => setShowProjectSettings(false)} />

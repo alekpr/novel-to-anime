@@ -1,18 +1,19 @@
 import { isAxiosError } from 'axios'
-import api from '../../lib/api'
-import { inspectImageWorkspace } from './imageResourceStore'
+import { postAi } from '../../lib/api'
+import { inspectImageWorkspace, setImageRefUpdated } from './imageResourceStore'
 
 interface ReferenceUpdateResult {
   updated: boolean
-  promptUpdates: { sceneId: string; episodeId: string; sceneCode: string; error?: string }[]
+  promptUpdates: { sceneId: string; episodeId: string; sceneCode: string; error?: string; needsRefresh?: true }[]
 }
 
 export const referenceUpdateKey = (projectId: string) => ['update-image-ref', projectId]
 
 export async function updateReferencePrompt(projectId: string, slotKey: string) {
-  const { references } = await inspectImageWorkspace(projectId, [slotKey])
+  const { references, workspace } = await inspectImageWorkspace(projectId, [slotKey])
   const ref = references[slotKey]
-  if (ref?.status !== 'ready') throw new Error('เปิดไฟล์ภาพอ้างอิงไม่ได้ กรุณาตรวจหรือเลือกภาพอีกครั้ง')
+  if (!workspace || ref?.status !== 'ready') throw new Error('เปิดไฟล์ภาพอ้างอิงไม่ได้ กรุณาตรวจหรือเลือกภาพอีกครั้ง')
+  await setImageRefUpdated(projectId, slotKey, workspace, ref.file, false)
 
   const bitmap = await createImageBitmap(ref.file).catch(() => {
     throw new Error('เบราว์เซอร์อ่านไฟล์ภาพนี้ไม่ได้ กรุณาเลือกภาพใหม่')
@@ -34,10 +35,13 @@ export async function updateReferencePrompt(projectId: string, slotKey: string) 
   if (!image) throw new Error('เตรียมภาพสำหรับวิเคราะห์ไม่สำเร็จ')
 
   try {
-    const { data } = await api.post<ReferenceUpdateResult>(`/projects/${projectId}/image-reference`, image, {
+    const { data } = await postAi<ReferenceUpdateResult>('AI กำลังวิเคราะห์ภาพอ้างอิง', `/projects/${projectId}/image-reference`, image, {
       params: { key: slotKey },
       headers: { 'Content-Type': 'image/jpeg' },
     })
+    if (data.updated) {
+      await setImageRefUpdated(projectId, slotKey, workspace, ref.file, true)
+    }
     return data
   } catch (error) {
     const message = isAxiosError<{ error?: string }>(error) ? error.response?.data?.error : undefined

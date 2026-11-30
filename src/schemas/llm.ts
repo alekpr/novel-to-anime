@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { CAMERA_FRAMINGS, DRAMA_CAMERA_ANGLES, PORTRAIT_LAYOUTS } from "../utils/dramaCamera.js";
+import { CAMERA_FRAMINGS, CAMERA_HEIGHTS, CAMERA_MOVEMENTS, CAMERA_TILTS, DRAMA_CAMERA_ANGLES, PORTRAIT_LAYOUTS } from "../utils/dramaCamera.js";
+import { OFFSCREEN_AUDIO_SOURCES } from "../utils/dramaDialogue.js";
 
 // ---- S1: Story Bible Extraction ----
 
@@ -118,7 +119,7 @@ export const LLMScene = z.object({
   summary: z.string(),
   locationName: z.string().default(""),
   locationId: z.string().default(""),   // CHAR_N / LOC_N index from prompt
-  timeOfDay: z.string().default(""),
+  timeOfDay: z.string().trim().nullish().transform(value => value ?? ""),
   mood: z.string().default(""),
   characterNames: z.array(z.string()).default([]),
   characterIds: z.array(z.string()).default([]),  // CHAR_N indexes
@@ -128,8 +129,24 @@ export const LLMScene = z.object({
   entry: z.string().trim().default(""),
   exit: z.string().trim().default(""),
   continuesPrevious: z.boolean().optional(),
+  continuesPreviousEpisode: z.boolean().optional(),
+  cutFromPrevious: z.object({
+    kind: z.enum(["action", "reaction", "interruption", "change"]),
+    paragraph: z.number().int().min(0),
+    cue: z.string().trim().min(1),
+  }).optional(),
+  actionOnlyBeats: z.array(z.object({
+    paragraph: z.number().int().min(0),
+    action: z.string().trim().min(1),
+    seconds: z.number().finite().min(0.2).max(15),
+  })).optional(),
   dialoguePurpose: z.string().trim().default(""),
   dialogueBudgetSec: z.number().min(0).optional(),
+  addedDialogue: z.array(z.object({
+    paragraph: z.number().int().min(0), position: z.enum(["before", "after"]),
+    speakerName: z.string().trim().min(1), lineTh: z.string().trim().min(1).max(400),
+    audioSource: z.enum(OFFSCREEN_AUDIO_SOURCES).optional(),
+  })).default([]),
   openingAngle: z.enum(DRAMA_CAMERA_ANGLES).optional(),
   closingAngle: z.enum(DRAMA_CAMERA_ANGLES).optional(),
   supportingLocations: z.array(z.string()).default([]),
@@ -148,21 +165,27 @@ export const LLMDialogueLine = z.object({
   speakerName: z.string(),
   lineTh: z.string(),
   tone: z.string().default(""),
+  actionDuringSpeech: z.string().trim().optional(),
+  audioSource: z.enum(OFFSCREEN_AUDIO_SOURCES).optional(),
   source: z.string().transform((v) => (v === "generated" ? "generated" : "original")).pipe(z.enum(["original", "generated"])).catch("original"),
 });
 
 export const ShotDirection = z.object({
+  carryIn: z.string().trim().max(400).optional(),
   blocking: z.string().trim().min(1),
   endBlocking: z.string().trim().min(1).optional(),
-  performance: z.string().trim().min(1),
+  performance: z.string().trim().default(""),
   cut: z.string().trim().min(1),
-  backgroundActivity: z.string().trim().min(1),
+  backgroundActivity: z.string().trim().default(""),
 });
 
-const CameraSetupSchema = z.object({
+const DepthOfField = z.string().trim().min(1).max(400);
+export const CameraSetupSchema = z.object({
   focalLengthMm: z.number().finite().positive(),
   framing: z.enum(CAMERA_FRAMINGS),
-  subjectDistanceM: z.number().finite().positive().optional(),
+  depthOfField: DepthOfField.optional(),
+  height: z.enum(CAMERA_HEIGHTS).optional(),
+  tilt: z.enum(CAMERA_TILTS).optional(),
 });
 
 export const LLMShot = z.object({
@@ -172,11 +195,15 @@ export const LLMShot = z.object({
     return valid.includes(v) ? v : "medium";
   }).pipe(z.enum(["wide", "medium", "close-up", "medium-long", "insert", "establishing", "OTS", "POV"])).catch("medium"),
   camera: z.union([z.string(), z.null()]).transform(v => v ?? "").pipe(z.string()).catch(""),
+  cameraMovement: z.string().trim().optional(),
+  cameraMovementType: z.enum(CAMERA_MOVEMENTS).optional(),
+  phoneCallerLocation: z.string().trim().min(1).optional(),
+  narrativePurpose: z.string().trim().optional(),
   cameraAngle: z.enum(DRAMA_CAMERA_ANGLES).optional(),
-  cameraSetup: CameraSetupSchema,
+  cameraSetup: CameraSetupSchema.extend({ depthOfField: DepthOfField }),
   portraitFraming: z.object({
     layout: z.enum(PORTRAIT_LAYOUTS),
-    focusCharacterNames: z.array(z.string().trim().min(1)).max(2),
+    focusCharacterNames: z.array(z.string().trim().min(1)),
     placement: z.string().trim().min(1),
   }).optional(),
   durationSec: z.number().min(0.5).max(20).default(4),
@@ -195,6 +222,7 @@ export const LLMShot = z.object({
 export const ShotListResult = z.object({
   shots: z.array(LLMShot).min(1),
   sceneSummary: z.string().default(""),
+  sceneMood: z.string().trim().max(400).optional(),
 });
 
 export type LLMShotType = z.infer<typeof LLMShot>;
@@ -214,7 +242,8 @@ export const ShotDraft = z.object({
     note: z.string().optional(),
   }),
   camera: z.string(),
-  cameraSetup: CameraSetupSchema.optional(),
+  cameraMovementType: z.enum(CAMERA_MOVEMENTS).optional(),
+  cameraSetup: CameraSetupSchema.extend({ subjectDistanceM: z.number().finite().positive().optional() }).optional(),
   lighting: z.string().default(""),
   description: z.string(),
   endBlocking: z.string().trim().optional(),

@@ -28,7 +28,7 @@ export async function runQA(projectId: string, episodeId: string): Promise<QARep
   const episode = await Episode.findById(episodeId).lean();
   if (!episode) throw new Error("Episode not found");
 
-  const characters = await Character.find({ projectId }).lean() as unknown as Array<{
+  const characters = await Character.find({ projectId, status: { $ne: "merged" } }).lean() as unknown as Array<{
     _id: Types.ObjectId; name: string; status: string;
     voice?: { gender?: string; voicePrompt?: string };
     appearanceBlock?: string;
@@ -36,7 +36,7 @@ export async function runQA(projectId: string, episodeId: string): Promise<QARep
   const charMap = new Map(characters.map((c) => [c._id.toString(), c]));
 
   const scenes = await Scene.find({ episodeId }).sort({ order: 1 }).lean() as unknown as Array<{
-    _id: Types.ObjectId; sceneCode: string; characterIds?: Types.ObjectId[]; dramaBeat?: unknown;
+    _id: Types.ObjectId; sceneCode: string; characterIds?: Types.ObjectId[]; dramaBeat?: unknown; generatedDialogueRemoved?: boolean;
   }>;
 
   const shots = await Shot.find({ episodeId }).lean() as unknown as Array<{
@@ -49,7 +49,8 @@ export async function runQA(projectId: string, episodeId: string): Promise<QARep
   const dramaSceneIds = new Set(scenes.filter(scene => scene.dramaBeat).map(scene => String(scene._id)));
   if (dramaSceneIds.size) {
     totalChecks++;
-    if (!countDramaDialogue(shots.filter(shot => dramaSceneIds.has(String(shot.sceneId))))) {
+    if (!scenes.some(scene => scene.dramaBeat && scene.generatedDialogueRemoved) &&
+        !countDramaDialogue(shots.filter(shot => dramaSceneIds.has(String(shot.sceneId))))) {
       issues.push({
         severity: "error", code: "MISSING_DRAMA_DIALOGUE", message: "ตอนนี้ยังไม่มีช็อตที่มีบทพูดพร้อมผู้พูด",
         ref: { type: "episode", id: episodeId },

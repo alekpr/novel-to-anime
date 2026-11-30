@@ -63,6 +63,21 @@ const baseInput: DYAssembleInput = {
 };
 
 describe("assembleDY", () => {
+  it("prefixes the character description with its Latin name in the matching uploaded picture", () => {
+    const { clips } = assembleDY({ ...baseInput, referencePictures: [], characters: [
+      { ...baseInput.characters[0], characterName: "Pla" },
+      { ...baseInput.characters[1], characterName: "Min" },
+    ] });
+    expect(clips[0].prompt).toContain("<Subject 2>: <Picture 2>[Pla, short black hair, fair skin, gentle expression]");
+    expect(clips[0].prompt).toContain("<Subject 3>: <Picture 3>[Min, neat dark hair, warm smile, casual attire]");
+    expect(clips[0].referenceSlots.map(slot => slot.name)).toEqual(["cafe", "ปลา", "มิน"]);
+  });
+  it("allows nine pictures and rejects a tenth before returning a prompt", () => {
+    const images = Array.from({ length: 9 }, (_, index) => ({ index: index + 1, description: "reference" }));
+    expect(assembleDY({ ...baseInput, referencePictures: images }).clips[0].prompt).toContain("<Picture 9>");
+    expect(() => assembleDY({ ...baseInput, referencePictures: [...images, { index: 10, description: "extra" }] }))
+      .toThrow("สูงสุด 9 รูป");
+  });
   it("สร้าง 1 clip เมื่อ scene สั้นกว่า maxClipSec", () => {
     const result = assembleDY(baseInput);
     expect(result.clips).toHaveLength(1);

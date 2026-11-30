@@ -1,8 +1,18 @@
 import OpenAI from "openai";
 import { z } from "zod";
 import { config } from "../config/index.js";
+import { readLlmModelPreference } from "../services/llmSettings.service.js";
+import { aiSignal, checkAiCancellation } from "./aiWork.js";
 
 type InlineImage = { mimeType: "image/jpeg"; data: string };
+
+export interface StructuredRepair {
+  system: string;
+  user: string;
+  maxTokens: number;
+  keepImage?: boolean;
+  merge: (response: unknown) => unknown;
+}
 
 export interface CallStructuredOpts<T extends z.ZodTypeAny> {
   system: string;
@@ -13,6 +23,7 @@ export interface CallStructuredOpts<T extends z.ZodTypeAny> {
   temperature?: number;
   maxRetries?: number;
   image?: InlineImage;
+  repair?: (candidate: unknown, issues: readonly z.ZodIssue[]) => StructuredRepair | undefined;
 }
 
 export interface TokenUsage { in: number; out: number }
@@ -20,7 +31,11 @@ export interface StructuredResult<T> { data: T; tokens: TokenUsage }
 
 const MAX_TOKENS_CAP = 65536;
 
-export class LLMOutputValidationError extends Error {}
+export class LLMOutputValidationError extends Error {
+  constructor(message: string, readonly issues: readonly z.ZodIssue[] = [], readonly tokens?: TokenUsage) {
+    super(message);
+  }
+}
 
 export class LLMRequestError extends Error {
   constructor(readonly status: number, message: string) {
@@ -56,10 +71,10 @@ function reportOpenAIError(error: unknown): never {
 }
 
 async function requestOpenAI(client: OpenAI, opts: {
-  model: string; system: string; user: string; maxTokens: number; image?: InlineImage;
+  model: string; system: string; user: string; maxTokens: number; image?: InlineImage; jsonMode?: boolean;
 }) {
-  const { model, system, user, maxTokens, image } = opts;
-  const inputText = `${user}\n\nReturn one valid JSON object only.`;
+  const { model, system, user, maxTokens, image, jsonMode = true } = opts;
+  const inputText = jsonMode ? `${user}\n\nReturn one valid JSON object only.` : user;
   const response = await client.responses.create({
     model,
     instructions: system,
@@ -67,10 +82,14 @@ async function requestOpenAI(client: OpenAI, opts: {
       { type: "input_text", text: inputText },
       { type: "input_image", detail: "high", image_url: `data:${image.mimeType};base64,${image.data}` },
     ] }] : inputText,
-    text: { format: { type: "json_object" } },
+    ...(jsonMode && { text: { format: { type: "json_object" } } }),
     max_output_tokens: maxTokens,
     store: false,
-  }).catch(reportOpenAIError);
+  }, { signal: aiSignal() }).catch(error => {
+    checkAiCancellation();
+    return reportOpenAIError(error);
+  });
+  checkAiCancellation();
   const incomplete = response.incomplete_details?.reason;
   const refused = response.output.some(item =>
     item.type === "message" && item.content.some(part => part.type === "refusal"));
@@ -106,9 +125,11 @@ async function callGeminiNative(opts: {
     ? "Process the content provided in the system instructions and return the required JSON."
     : opts.user;
 
+  const signal = aiSignal();
+  const timeout = opts.image ? AbortSignal.timeout(90_000) : undefined;
   const res = await fetch(url, {
     method: "POST",
-    ...(opts.image && { signal: AbortSignal.timeout(90_000) }),
+    signal: signal && timeout ? AbortSignal.any([signal, timeout]) : signal ?? timeout,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       system_instruction: { parts: [{ text: systemText }] },
@@ -187,12 +208,14 @@ export async function callStructured<T extends z.ZodTypeAny>(
 ): Promise<StructuredResult<z.infer<T>>> {
   const useOpenAI = config.llm.provider === "openai";
   const selected = opts.image ? config.llm.vision : config.llm;
-  const model = opts.model ?? selected.model;
   const maxRetries = opts.maxRetries ?? 2;
   const useGeminiNative = !useOpenAI && (!!opts.image || isGeminiNative());
   if (!selected.apiKey) {
     throw new LLMRequestError(503, useOpenAI ? "ตั้งค่า OPENAI_API_KEY ที่เซิร์ฟเวอร์ก่อนใช้งาน" : "ตั้งค่า API Key ของ AI ก่อนใช้งาน");
   }
+  checkAiCancellation();
+  const preferredModel = opts.model ?? (opts.image && config.llm.provider === "deepseek" ? undefined : await readLlmModelPreference());
+  const model = preferredModel ?? selected.model;
   const client = useGeminiNative ? null : new OpenAI({
     baseURL: config.llm.baseUrl,
     apiKey: selected.apiKey,
@@ -200,19 +223,25 @@ export async function callStructured<T extends z.ZodTypeAny>(
   });
 
   let lastError = "";
+  let lastIssues: readonly z.ZodIssue[] = [];
   let totalIn = 0;
   let totalOut = 0;
-  let currentMaxTokens = opts.maxTokens ?? 16000;
+  const maxTokens = opts.maxTokens ?? 16000;
+  let currentMaxTokens = maxTokens;
+  let repair: StructuredRepair | undefined;
 
   for (let i = 0; i <= maxRetries; i++) {
-    const userContent = opts.user + (lastError && !lastError.startsWith("length:") ? `\n\nแก้ error ก่อนหน้า: ${lastError}` : "");
+    checkAiCancellation();
+    const system = repair?.system ?? opts.system;
+    const image = !repair || repair.keepImage ? opts.image : undefined;
+    const userContent = (repair?.user ?? opts.user) + (lastError && !lastError.startsWith("length:") ? `\n\nแก้ error ก่อนหน้า: ${lastError}` : "");
 
     let finishReason: string;
     let text: string;
 
     if (useOpenAI) {
       const result = await requestOpenAI(client!, {
-        model, system: opts.system, user: userContent, maxTokens: currentMaxTokens, image: opts.image,
+        model, system, user: userContent, maxTokens: currentMaxTokens, image,
       });
       finishReason = result.finishReason;
       text = result.text;
@@ -221,17 +250,17 @@ export async function callStructured<T extends z.ZodTypeAny>(
     } else if (useGeminiNative) {
       const r = await callGeminiNative({
         model, apiKey: selected.apiKey,
-        system: opts.system, user: userContent,
-        maxTokens: currentMaxTokens, temperature: opts.temperature ?? 0.2, image: opts.image,
+        system, user: userContent,
+        maxTokens: currentMaxTokens, temperature: opts.temperature ?? 0.2, image,
       });
 
       if (r.blocked) {
-        if (opts.image) throw new Error(`Gemini could not analyze the reference image [${r.blocked}]`);
+        if (image) throw new Error(`Gemini could not analyze the reference image [${r.blocked}]`);
         // retry 1: novelInSystem (bypasses promptFeedback filter on user turn)
         console.warn(`[Gemini] ${r.blocked} — retrying with novelInSystem=true`);
         const r1b = await callGeminiNative({
           model, apiKey: config.llm.apiKey,
-          system: opts.system, user: userContent,
+          system, user: userContent,
           maxTokens: currentMaxTokens, temperature: opts.temperature ?? 0.2,
           novelInSystem: true,
         });
@@ -240,13 +269,13 @@ export async function callStructured<T extends z.ZodTypeAny>(
           text = r1b.text;
           totalIn += r1b.tokensIn;
           totalOut += r1b.tokensOut;
-        } else {
+        } else if (!preferredModel) {
           // retry 2: fallback model + novelInSystem
           const fallbackModel = "gemini-3.5-flash";
           console.warn(`[Gemini] still blocked — retrying with fallback model ${fallbackModel} + novelInSystem`);
           const r2 = await callGeminiNative({
             model: fallbackModel, apiKey: config.llm.apiKey,
-            system: opts.system, user: userContent,
+            system, user: userContent,
             maxTokens: currentMaxTokens, temperature: opts.temperature ?? 0.2,
             novelInSystem: true,
           });
@@ -258,6 +287,8 @@ export async function callStructured<T extends z.ZodTypeAny>(
           } else {
             throw new Error(`Gemini blocked prompt [${r2.blocked}] even with fallback model`);
           }
+        } else {
+          throw new Error(`Gemini blocked prompt [${r1b.blocked}]`);
         }
       } else {
         finishReason = r.finishReason;
@@ -272,10 +303,10 @@ export async function callStructured<T extends z.ZodTypeAny>(
         temperature: opts.temperature ?? 0.2,
         response_format: { type: "json_object" },
         messages: [
-          { role: "system", content: opts.system },
+          { role: "system", content: system },
           { role: "user", content: userContent },
         ],
-      });
+      }, { signal: aiSignal() });
       totalIn += res.usage?.prompt_tokens ?? 0;
       totalOut += res.usage?.completion_tokens ?? 0;
       const choice = res.choices[0];
@@ -283,11 +314,13 @@ export async function callStructured<T extends z.ZodTypeAny>(
       text = choice?.message?.content ?? "";
     }
 
-    console.log(`[callStructured] attempt=${i} finishReason=${finishReason} tokens_out=${totalOut} text_len=${text.length}`);
+    checkAiCancellation();
+    console.log(`[callStructured] attempt=${i} mode=${repair ? "repair" : "full"} finishReason=${finishReason} tokens_in=${totalIn} tokens_out=${totalOut} text_len=${text.length}`);
 
     if (finishReason === "length" || finishReason === "MAX_TOKENS") {
       const next = Math.min(Math.ceil(currentMaxTokens * 1.5), MAX_TOKENS_CAP);
       lastError = `length:${currentMaxTokens}`;
+      lastIssues = [];
       currentMaxTokens = next;
       continue;
     }
@@ -296,18 +329,32 @@ export async function callStructured<T extends z.ZodTypeAny>(
       throw new Error(`Content filter blocked response (${finishReason})`);
     }
 
+    let candidate: unknown;
     try {
       const raw = text.replace(/^```(?:json)?\s*/m, "").replace(/\s*```\s*$/m, "").trim();
       const json = JSON.parse(raw);
-      const data = opts.schema.parse(json);
+      candidate = repair ? repair.merge(json) : json;
+      const data = opts.schema.parse(candidate);
       return { data, tokens: { in: totalIn, out: totalOut } };
     } catch (e: unknown) {
-      lastError = String(e instanceof Error ? e.message : e).slice(0, 500);
+      lastIssues = e instanceof z.ZodError ? e.issues : [];
+      lastError = e instanceof z.ZodError
+        ? e.issues.slice(0, 8).map(issue => {
+          const path = issue.path.join(".");
+          return `${path ? `${path}: ` : ""}${issue.message}`;
+        }).join("\n")
+        : String(e instanceof Error ? e.message : e).slice(0, 500);
       console.warn(`[callStructured] attempt=${i} validation error:`, lastError);
+      if (i < maxRetries && opts.repair && candidate !== undefined && e instanceof z.ZodError) {
+        repair = opts.repair(candidate, lastIssues);
+        currentMaxTokens = repair?.maxTokens ?? maxTokens;
+        if (repair) lastError = "";
+      }
     }
   }
 
-  throw new LLMOutputValidationError(`LLM output validation failed after ${maxRetries + 1} attempts: ${lastError}`);
+  throw new LLMOutputValidationError(`LLM output validation failed after ${maxRetries + 1} attempts: ${lastError}`, lastIssues,
+    { in: totalIn, out: totalOut });
 }
 
 // Plain text (markdown) call — no JSON schema, returns raw string
@@ -318,7 +365,8 @@ export async function callText(opts: {
   maxTokens?: number;
   temperature?: number;
 }): Promise<string> {
-  const model = opts.model ?? config.llm.model;
+  checkAiCancellation();
+  const model = opts.model ?? await readLlmModelPreference() ?? config.llm.model;
   if (isGeminiNative()) {
     const r = await callGeminiNative({
       model, apiKey: config.llm.apiKey,
@@ -336,12 +384,20 @@ export async function callText(opts: {
         jsonMode: false, novelInSystem: true,
       });
       if (r2.blocked) throw new Error(`Gemini blocked [${r2.blocked}]`);
+      checkAiCancellation();
       return r2.text;
     }
+    checkAiCancellation();
     return r.text;
   }
-  // OpenAI-compatible
-  const client = new OpenAI({ baseURL: config.llm.baseUrl, apiKey: config.llm.apiKey });
+  const useOpenAI = config.llm.provider === "openai";
+  const client = new OpenAI({ baseURL: config.llm.baseUrl, apiKey: config.llm.apiKey,
+    ...(useOpenAI && { timeout: 180_000, maxRetries: 0 }) });
+  if (useOpenAI) {
+    const result = await requestOpenAI(client, { model, system: opts.system, user: opts.user,
+      maxTokens: opts.maxTokens ?? 16000, jsonMode: false });
+    return result.text;
+  }
   const res = await (client as any).chat.completions.create({
     model,
     messages: [
@@ -350,6 +406,7 @@ export async function callText(opts: {
     ],
     max_tokens: opts.maxTokens ?? 16000,
     temperature: opts.temperature ?? 0.2,
-  });
+  }, { signal: aiSignal() });
+  checkAiCancellation();
   return res.choices[0]?.message?.content ?? "";
 }

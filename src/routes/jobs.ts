@@ -1,7 +1,9 @@
 import { FastifyInstance } from "fastify";
 import { Job } from "../models/Job.js";
+import { cancelJob } from "../queues/dispatcher.js";
 
 export async function jobRoutes(app: FastifyInstance) {
+  app.post<{ Params: { id: string } }>("/jobs/:id/cancel", async req => ({ cancelled: await cancelJob(req.params.id) }));
   app.get("/jobs/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
     const job = await Job.findById(id);
@@ -24,7 +26,7 @@ export async function jobRoutes(app: FastifyInstance) {
       const job = await Job.findById(id).lean();
       if (!job) { clearInterval(poll); reply.raw.end(); return; }
       send({ _id: job._id, stage: job.stage, projectId: job.projectId, status: job.status, progress: job.progress, statusMessage: job.statusMessage ?? null, error: job.error, createdAt: job.createdAt });
-      if (job.status === "succeeded" || job.status === "failed") {
+      if (["succeeded", "failed", "interrupted", "cancelled"].includes(job.status)) {
         clearInterval(poll);
         reply.raw.end();
       }

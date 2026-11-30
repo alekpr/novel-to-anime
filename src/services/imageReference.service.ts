@@ -2,13 +2,14 @@ import { z } from "zod";
 import type { Types } from "mongoose";
 import type { Buffer } from "node:buffer";
 import { callStructured, GeminiRequestError, LLMRequestError } from "../llm/client.js";
+import { checkAiCancellation, enqueueAiWork } from "../llm/aiWork.js";
 import { Character } from "../models/Character.js";
 import { Location } from "../models/Location.js";
 import { PropObject } from "../models/PropObject.js";
 import { Scene } from "../models/Scene.js";
 import { queues } from "../queues/jobRunner.js";
 import { characterReferenceSheet, locationReferenceSheet, propReferenceSheet } from "../templates/referenceSheet.js";
-import { outfitImageKeys } from "../utils/imageReferenceKeys.js";
+import { outfitImageKeys, previousCharacterReferenceKeys } from "../utils/imageReferenceKeys.js";
 import { withProjectActivity } from "./projectLifecycle.service.js";
 import { runPromptGeneration } from "./prompt.service.js";
 
@@ -28,12 +29,13 @@ type ReferenceTarget = { _id: Types.ObjectId; name: string; updatedAt?: Date };
 type CharacterTarget = ReferenceTarget & {
   appearanceBlock?: string;
   appearance?: { defaultOutfit?: string };
-  outfits?: { name?: string }[];
+  outfits?: { name?: string; usesBaseReference?: boolean }[];
+  singleImageReference?: boolean;
 };
 type ReferenceSlot = z.infer<typeof slotSchema>;
-type LegacyReference = { role: "character" | "location"; name: string };
+type LegacyReference = { role: "character" | "location"; name: string; formerKeys?: string[] };
 type AffectedScene = { _id: Types.ObjectId; episodeId: Types.ObjectId; sceneCode: string };
-type PromptUpdate = { sceneId: string; episodeId: string; sceneCode: string; error?: string };
+type PromptUpdate = { sceneId: string; episodeId: string; sceneCode: string; error?: string; needsRefresh?: true };
 
 const updatingProjects = new Set<string>();
 
@@ -94,13 +96,15 @@ async function saveImageReference(projectId: string, slot: ReferenceSlot, image:
   }
 
   if (kind === "prop") {
-    const prop = await PropObject.findOne({ _id: id, projectId }).lean<ReferenceTarget & { name: string; visualPrompt: string }>();
+    const prop = await PropObject.findOne({ _id: id, projectId }).lean<ReferenceTarget & { referenceOnly?: boolean }>();
     if (!prop) throw new ImageReferenceError(404, "ไม่พบสิ่งของของโปรเจกต์นี้");
     const { visualPrompt } = await describeImage(image,
-      'Describe the physical object in detail: shape, size, material, color, texture, markings and any distinctive features. For a multi-panel reference, describe the same object across views. Output {"visualPrompt":""}.',
+      prop.referenceOnly
+        ? 'Describe the visible production reference: composition, spatial relationships, light, or other distinctive features. Output {"visualPrompt":""}.'
+        : 'Describe the physical object in detail: shape, size, material, color, texture, markings and any distinctive features. For a multi-panel reference, describe the same object across views. Output {"visualPrompt":""}.',
       propVisuals,
     );
-    if (!visualPrompt) throw new ImageReferenceError(422, "ภาพนี้ยังเห็นรายละเอียดสิ่งของไม่ชัด");
+    if (!visualPrompt) throw new ImageReferenceError(422, "ภาพนี้ยังเห็นรายละเอียดไม่ชัด");
     const result = await PropObject.updateOne({ _id: prop._id }, {
       $set: { visualPrompt },
     });
@@ -112,7 +116,8 @@ async function saveImageReference(projectId: string, slot: ReferenceSlot, image:
   if (!char) throw new ImageReferenceError(404, "ไม่พบตัวละครของโปรเจกต์นี้");
   const outfits = char.outfits ?? [];
   const index = kind === "outfit" ? outfitImageKeys({ _id: id, outfits }).indexOf(JSON.stringify(slot)) : -1;
-  if (kind === "outfit" ? index < 0 : outfits.length > 0) {
+  const baseIndex = outfits.findIndex(outfit => outfit.usesBaseReference);
+  if (kind === "outfit" ? index < 0 || char.singleImageReference : outfits.length > 0 && !char.singleImageReference && baseIndex < 0) {
     throw new ImageReferenceError(409, "รายการชุดเปลี่ยนแล้ว กรุณาเปิดพรอมป์ใหม่");
   }
   const { appearance, wardrobe } = await describeImage(image,
@@ -130,13 +135,21 @@ async function saveImageReference(projectId: string, slot: ReferenceSlot, image:
     appearanceBlock: appearance,
     referenceWardrobe: wardrobe,
     characterSheetPrompt: characterReferenceSheet(char.name, appearance, wardrobe || char.appearance?.defaultOutfit || ""),
+    ...(!char.singleImageReference && baseIndex >= 0 && {
+      [`outfits.${baseIndex}.referenceAppearance`]: appearance,
+      [`outfits.${baseIndex}.outfitPrompt`]: wardrobe,
+      [`outfits.${baseIndex}.outfitSheetPrompt`]: characterReferenceSheet(char.name, appearance, wardrobe || char.appearance?.defaultOutfit || ""),
+    }),
   };
   const result = await Character.updateOne({ _id: char._id, updatedAt: char.updatedAt ?? { $exists: false } }, {
     $set: update,
     $inc: { version: 1 },
   });
   if (!result.matchedCount) throw new ImageReferenceError(409, "ตัวละครหรือชุดถูกแก้ระหว่างวิเคราะห์ภาพ ลองอัปเดตอีกครั้ง");
-  if (kind === "character") return { role: "character", name: char.name };
+  if (kind === "character") return {
+    role: "character", name: char.name,
+    ...(char.singleImageReference && { formerKeys: previousCharacterReferenceKeys(char) }),
+  };
   const outfitName = outfits[index].name ?? "";
   if (outfits.filter(outfit => (outfit.name ?? "") === outfitName).length === 1) {
     return { role: "character", name: outfitName ? `${char.name} · ${outfitName}` : char.name };
@@ -145,21 +158,27 @@ async function saveImageReference(projectId: string, slot: ReferenceSlot, image:
 
 async function refreshReferencePrompts(projectId: string, slot: ReferenceSlot, legacy?: LegacyReference): Promise<PromptUpdate[]> {
   const prompt = { videoPrompt: /\S/ };
-  const keyedClips = { clips: { $elemMatch: { ...prompt, "referenceSlots.resourceKey": JSON.stringify(slot) } } };
+  const key = JSON.stringify(slot);
+  const resourceKey = legacy?.formerKeys?.length ? { $in: [key, ...legacy.formerKeys] } : key;
+  const keyedClips = { clips: { $elemMatch: { ...prompt, "referenceSlots.resourceKey": resourceKey } } };
   // Older prompts can resolve an unambiguous ref label in the same scene.
   const matches = legacy ? {
     $or: [keyedClips, {
       ...(slot[0] === "location"
         ? { $or: [{ locationId: slot[1] }, { "dramaBeat.supportingLocationIds": slot[1] }] }
         : { characterIds: slot[1] }),
-      clips: { $elemMatch: { ...prompt, referenceSlots: { $elemMatch: { ...legacy, resourceKey: null } } } },
+      clips: { $elemMatch: { ...prompt, referenceSlots: { $elemMatch: { role: legacy.role, name: legacy.name, resourceKey: null } } } },
     }],
   } : keyedClips;
   const scenes = await Scene.find({ projectId, ...matches }).select("_id episodeId sceneCode").lean<AffectedScene[]>();
   if (!scenes.length) return [];
 
+  checkAiCancellation();
   await Scene.updateMany({ projectId, ...matches, _id: { $in: scenes.map(scene => scene._id) } }, { $set: { "clips.$[].stale": true } });
-  return queues.prompts.addAll<PromptUpdate>(scenes.map(scene => async () => {
+  if (legacy?.formerKeys) return scenes.map(scene => ({
+    sceneId: String(scene._id), episodeId: String(scene.episodeId), sceneCode: scene.sceneCode, needsRefresh: true,
+  }));
+  const results = await Promise.allSettled(scenes.map(scene => enqueueAiWork<PromptUpdate>(queues.prompts, async () => {
     const result = { sceneId: String(scene._id), episodeId: String(scene.episodeId), sceneCode: scene.sceneCode };
     try {
       await runPromptGeneration(result.sceneId);
@@ -167,7 +186,12 @@ async function refreshReferencePrompts(projectId: string, slot: ReferenceSlot, l
     } catch (error) {
       return { ...result, error: error instanceof Error ? error.message : "สร้าง Video Prompt ไม่สำเร็จ" };
     }
-  }), { throwOnTimeout: true });
+  })));
+  checkAiCancellation();
+  return results.map(result => {
+    if (result.status === "rejected") throw result.reason;
+    return result.value;
+  });
 }
 
 export async function updateImageReference(projectId: string, slot: ReferenceSlot, image: Buffer) {
@@ -176,6 +200,7 @@ export async function updateImageReference(projectId: string, slot: ReferenceSlo
   updatingProjects.add(key);
   try {
     return await withProjectActivity(projectId, async () => {
+      checkAiCancellation();
       const legacy = await saveImageReference(projectId, slot, image);
       return { updated: true, promptUpdates: await refreshReferencePrompts(projectId, slot, legacy) };
     });

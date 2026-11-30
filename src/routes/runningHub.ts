@@ -5,7 +5,7 @@ import { z } from "zod";
 import { RunningHubSettings } from "../models/RunningHubSettings.js";
 import { ProjectActivityError } from "../services/projectLifecycle.service.js";
 import { getRunningHubWorkflow, publicRunningHubSettings, readRunningHubSettings, RunningHubError } from "../services/runningHub.service.js";
-import { latestRunningHubVideo, runningHubFootageFile, runningHubGenerationCounts, runningHubVideoHistory, submitRunningHubVideo } from "../services/runningHubVideo.service.js";
+import { cancelRunningHubVideo, latestRunningHubVideo, runningHubFootageFile, runningHubGenerationCounts, runningHubVideoHistory, submitRunningHubVideo } from "../services/runningHubVideo.service.js";
 import { planWorkflow, WorkflowId } from "../utils/runningHubWorkflow.js";
 import { MAX_REFERENCE_AUDIO_BYTES, MAX_REFERENCE_AUDIOS, MAX_REFERENCE_IMAGE_BYTES, MAX_REFERENCE_IMAGES } from "../utils/videoClipInputs.js";
 
@@ -96,6 +96,14 @@ export async function runningHubRoutes(app: FastifyInstance) {
       const file = await runningHubFootageFile(req.params.jobId, Number(req.params.index));
       const { size } = await stat(file);
       return reply.header("Content-Type", "video/mp4").header("Content-Length", size).send(createReadStream(file));
+    } catch (error) {
+      return respondError(reply, error);
+    }
+  });
+
+  app.post<{ Params: { jobId: string } }>("/runninghub/jobs/:jobId/cancel", async (req, reply) => {
+    try {
+      return { job: await cancelRunningHubVideo(req.params.jobId) };
     } catch (error) {
       return respondError(reply, error);
     }

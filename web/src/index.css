@@ -1,5 +1,193 @@
 @import "tailwindcss";
 
+@theme {
+  --color-workspace: #f6f7fb;
+  --color-divider: #dce3ec;
+  --color-ink: #0f172a;
+}
+
+:root[data-theme="dark"] {
+  --color-workspace: #11151c;
+  --color-surface: #1b222c;
+  --color-field: #151b24;
+  --color-divider: #34404e;
+  --color-ink: #dce5f1;
+  --color-control: #29364a;
+  --color-control-hover: #354760;
+  --color-control-edge: #657a9a;
+
+  --color-gray-50: #151b23;
+  --color-gray-100: #263141;
+  --color-gray-200: #34404e;
+  --color-gray-300: #8491a6;
+  --color-gray-400: #95a4b8;
+  --color-gray-500: #a1afc1;
+  --color-gray-600: #b2bfd0;
+  --color-gray-700: #c3cfdd;
+  --color-gray-800: #d4deeb;
+  --color-gray-900: #e4ecf6;
+  --color-slate-50: #19212b;
+  --color-slate-100: #253040;
+  --color-slate-200: #333f4f;
+  --color-slate-300: #8491a6;
+  --color-slate-400: #95a4b8;
+  --color-slate-500: #a1afc1;
+  --color-slate-600: #b2bfd0;
+  --color-slate-700: #c3cfdd;
+  --color-slate-800: #2a3748;
+  --color-slate-900: #e4ecf6;
+  --color-slate-950: #0c1118;
+
+  --color-blue-50: #182945;
+  --color-blue-100: #203751;
+  --color-blue-200: #304969;
+  --color-blue-300: #5476a2;
+  --color-blue-600: #3264ed;
+  --color-blue-700: #2e58d8;
+  --color-blue-800: #2547b7;
+  --color-blue-950: #172c53;
+  --color-indigo-50: #212842;
+  --color-indigo-100: #2b3556;
+  --color-indigo-300: #596c9e;
+  --color-indigo-600: #4b60d4;
+  --color-indigo-700: #414fc2;
+  --color-violet-50: #262139;
+  --color-violet-100: #33294a;
+  --color-violet-200: #4a3a63;
+  --color-violet-300: #6d5a89;
+  --color-violet-600: #7654e7;
+  --color-violet-700: #6648d7;
+  --color-violet-800: #5839b9;
+  --color-purple-50: #292137;
+  --color-purple-100: #38294b;
+  --color-purple-200: #503e65;
+  --color-purple-300: #705587;
+  --color-purple-600: #8051cf;
+  --color-purple-700: #743fbc;
+  --color-pink-100: #3f263e;
+  --color-cyan-100: #1a343e;
+
+  --color-green-50: #172b27;
+  --color-green-100: #203b32;
+  --color-green-200: #294b40;
+  --color-green-300: #477460;
+  --color-green-600: #267954;
+  --color-green-700: #206e4d;
+  --color-red-50: #332128;
+  --color-red-100: #44262f;
+  --color-red-200: #593441;
+  --color-red-300: #8b5364;
+  --color-red-700: #af4257;
+  --color-red-800: #933248;
+
+  --color-amber-50: #33291d;
+  --color-amber-100: #423323;
+  --color-amber-200: #5c462e;
+  --color-amber-500: #956325;
+  --color-amber-600: #80521e;
+  --color-orange-50: #37291f;
+  --color-orange-100: #483426;
+  --color-orange-200: #614735;
+  --color-orange-300: #8a6245;
+  --color-yellow-50: #302a1c;
+  --color-yellow-100: #433923;
+  --color-yellow-200: #5b4a2e;
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+    background: var(--color-workspace);
+    color: var(--color-ink);
+    accent-color: #2563eb;
+  }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    accent-color: #86aaff;
+  }
+
+  *, ::before, ::after {
+    border-color: var(--color-divider);
+  }
+
+  :where(:root[data-theme="dark"]) :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]), select, textarea) {
+    background-color: var(--color-field);
+  }
+
+  :where(:root[data-theme="dark"]) :where(input, textarea)::placeholder {
+    color: var(--color-slate-400);
+  }
+
+  button:enabled {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+
+  :where(:root[data-theme="dark"]) button.border {
+    background-color: var(--color-control);
+    border-color: var(--color-control-edge);
+  }
+
+  :where(a, button, input, select, textarea, summary):focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+
+  :where(:root[data-theme="dark"]) ::selection {
+    background: #385795;
+    color: #eef4ff;
+  }
+}
+
+@layer utilities {
+  :where(:root[data-theme="dark"]) {
+    /* Surface utilities keep the app's panels distinct from white text on action buttons. */
+    .bg-white { background-color: var(--color-surface); }
+    .bg-white\/80 { background-color: color-mix(in srgb, var(--color-surface) 80%, transparent); }
+    .bg-white\/60 { background-color: color-mix(in srgb, var(--color-surface) 60%, transparent); }
+    .hover\:bg-white:hover { background-color: #222d3c; }
+    .bg-gray-500 { background-color: #4b5a6d; }
+    .hover\:bg-gray-600:hover { background-color: #394758; }
+    .border-gray-300, .border-slate-300, .border-slate-600, .border-slate-700 { border-color: #435064; }
+    .hover\:border-slate-300:hover { border-color: #61718a; }
+
+    /* Give enabled controls a distinct edge without brightening the surrounding panels. */
+    button.border:is(.bg-white, :not([class^="bg-"], [class*=" bg-"])):enabled {
+      background-color: var(--color-control);
+    }
+    button.border:is(.bg-white, :not([class^="bg-"], [class*=" bg-"])):enabled:hover {
+      background-color: var(--color-control-hover);
+    }
+    button.border:is(.border-gray-300, .border-slate-200, .border-slate-300):enabled {
+      border-color: var(--color-control-edge);
+    }
+    button:is(.bg-blue-600, .bg-blue-700, .bg-indigo-600, .bg-violet-600, .bg-violet-700, .bg-purple-600,
+      .bg-purple-700, .bg-green-600, .bg-green-700, .bg-red-700):enabled {
+      box-shadow: inset 0 0 0 1px rgb(255 255 255 / 24%);
+    }
+
+    /* Semantic text stays readable on tinted panels and neutral surfaces. */
+    .text-blue-100 { color: #dce8ff; }
+    .text-blue-500, .text-blue-600, .text-blue-700, .hover\:text-blue-700:hover { color: #a2bfff; }
+    .text-blue-800 { color: #b5ceff; }
+    .text-indigo-700, .text-indigo-800 { color: #babfff; }
+    .text-violet-600, .text-violet-700, .text-violet-800, .text-violet-900 { color: #d2beff; }
+    .text-purple-600, .text-purple-700, .text-purple-800 { color: #dcc1f6; }
+    .text-pink-700 { color: #efb9e0; }
+    .text-cyan-700 { color: #9ddce9; }
+    .text-green-600, .text-green-700, .text-green-800, .text-green-900 { color: #9adebd; }
+    .text-red-500, .text-red-600, .text-red-700, .text-red-800, .text-red-900 { color: #ffacba; }
+    .text-orange-500, .text-orange-600, .text-orange-700, .text-orange-800 { color: #ffc494; }
+    .text-amber-700, .text-amber-800, .text-amber-900,
+    .text-yellow-500, .text-yellow-600, .text-yellow-700, .text-yellow-800 { color: #f0d091; }
+  }
+}
+
 @keyframes indeterminate {
   0%   { transform: translateX(-100%); }
   50%  { transform: translateX(150%); }

@@ -82,12 +82,17 @@ export async function createRunningHubTask(apiKey: string, workflowId: string, r
   return parsed.data;
 }
 
+export async function cancelRunningHubTask(apiKey: string, taskId: string) {
+  await runningHubRequest("/task/openapi/cancel", apiKey, { taskId });
+}
+
 export async function runningHubTaskResult(apiKey: string, taskId: string) {
   const data = await runningHubRequest("/task/openapi/status", apiKey, { taskId });
   const status = (typeof data === "string" ? data : z.object({ taskStatus: z.string() }).safeParse(data).data?.taskStatus)?.toUpperCase();
   if (status === "QUEUED" || status === "PENDING") return { status: "queued" as const };
   if (status === "RUNNING") return { status: "running" as const };
-  if (status === "FAILED" || status === "CANCELLED" || status === "CANCELED") return { status: "failed" as const };
+  if (status === "FAILED") return { status: "failed" as const };
+  if (status === "CANCELLED" || status === "CANCELED") return { status: "cancelled" as const };
   if (status !== "SUCCESS" && status !== "SUCCEEDED") throw new RunningHubError(502, "RunningHub ยังไม่ส่งสถานะงานที่อ่านได้");
   const outputs = await runningHubRequest("/task/openapi/outputs", apiKey, { taskId });
   const results = z.array(z.object({ fileUrl: z.string(), fileType: z.string().optional() })).safeParse(outputs);

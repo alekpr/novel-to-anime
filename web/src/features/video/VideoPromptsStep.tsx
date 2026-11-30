@@ -1,14 +1,20 @@
 import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { changeAiTab, confirmAiCancellation, trackAiWork } from '../../lib/aiWork'
 import { bgmApi, elevenLabsApi, episodeBgmApi, promptsApi, projectsApi, scenesApi, shotApprovalKey } from '../../lib/api'
 import { useAppSettings } from '../../hooks/useAppSettings'
 import { ReferenceSlots } from '../../components/ReferenceSlots'
 import type { Clip, ElevenLabsLine, ElevenLabsSpeaker, MusicCue, Scene } from '../../lib/api'
 import type { EpisodeImageResources } from '../images/useImageResources'
+import { inspectImageWorkspace } from '../images/imageResourceStore'
 import { referenceUpdateKey } from '../images/updateReferencePrompt'
 import { RunningHubConnection, RunningHubSetup } from './RunningHubSetup'
 import { RunningHubClip } from './RunningHubClip'
-import { buildSendFormData } from './clipReferences'
+import { buildSendFormData, clipImageSlots } from './clipReferences'
+import { applySavedClipPrompt, refreshClipPrompts } from './clipPromptCache'
+import { updateDraftPictures } from './manualPictureSelection'
+import { imageReferenceChoices } from '../../../../src/utils/imageReferenceKeys'
+import { MAX_REFERENCE_IMAGES, supportedReferenceImage, validPictureSlots } from '../../../../src/utils/videoClipInputs'
 import { needsDramaVideoPromptRefresh } from '../../../../src/utils/shortDrama'
 import { runningHubApi, runningHubCountsKey, runningHubSettingsKey } from './runningHubApi'
 import type { RunningHubSettings } from './runningHubApi'
@@ -57,6 +63,128 @@ function DownloadButton({ text, filename }: { text: string; filename: string }) 
 
 // ---- Tab 1: DY Prompts Viewer ----
 
+function PictureThumbnail({ file }: { file: File }) {
+  const preview = useRef<HTMLImageElement>(null)
+  useEffect(() => {
+    const url = URL.createObjectURL(file)
+    if (preview.current) preview.current.src = url
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+  return <img ref={preview} alt="" className="h-12 w-12 shrink-0 rounded bg-slate-100 object-contain" />
+}
+
+function ClipPromptEditor({ scene, clip, resources, onImages }: { scene: Scene; clip: Clip; resources: EpisodeImageResources; onImages: () => void }) {
+  const queryClient = useQueryClient()
+  const promptId = useId()
+  const [draft, setDraft] = useState<{ videoPrompt: string; promptVersion: number; pictureIds: string[] }>()
+  const version = clip.promptVersion ?? 1
+  const existing = clipImageSlots(clip, resources)
+  const currentIds = existing.map(slot => `current:${slot.index}`)
+  const choices = [
+    ...existing.map(slot => ({ id: `current:${slot.index}`, name: slot.name, key: slot.key, selection: { existingIndex: slot.index } })),
+    ...imageReferenceChoices(resources.chars.filter(item => item.status === 'approved'),
+      resources.locs.filter(item => item.status === 'approved'), resources.props.filter(item => item.status === 'approved'))
+      .filter(slot => !existing.some(saved => saved.key === slot.resourceKey) && resources.references[slot.resourceKey]?.status === 'ready')
+      .map(slot => ({ id: slot.resourceKey, name: slot.name, key: slot.resourceKey, selection: { resourceKey: slot.resourceKey } })),
+  ]
+  const refsChanged = !!draft && (draft.pictureIds.length !== currentIds.length || draft.pictureIds.some((id, i) => id !== currentIds[i]))
+  const save = useMutation({
+    mutationFn: async ({ videoPrompt, promptVersion, pictureIds }: NonNullable<typeof draft>) => {
+      const entries = pictureIds.map(id => choices.find(choice => choice.id === id)?.selection)
+      let referenceSelection: Parameters<typeof promptsApi.saveClipPrompt>[2]['referenceSelection']
+      if (refsChanged) {
+        if (entries.some(entry => !entry)) throw new Error('ภาพที่เพิ่งเลือกไม่พร้อมใช้งาน กรุณาตรวจภาพในขั้น 5')
+        referenceSelection = entries.filter(entry => entry !== undefined)
+        const newKeys = referenceSelection.flatMap(entry => 'resourceKey' in entry ? [entry.resourceKey] : [])
+        if (newKeys.length) {
+          const { references } = await inspectImageWorkspace(resources.projectId, newKeys)
+          if (newKeys.some(key => !readyPicture(references[key]))) throw new Error('กรุณาตรวจไฟล์และอัปเดต Ref ในขั้น 5 ก่อนบันทึกภาพที่เลือก')
+        }
+      }
+      return promptsApi.saveClipPrompt(scene._id, clip.clipCode, { videoPrompt, promptVersion, referenceSelection })
+    },
+    onSuccess: async (saved, input) => {
+      await applySavedClipPrompt(queryClient, scene, clip.clipCode, input.promptVersion, saved)
+      setDraft(undefined)
+    },
+    onError: () => { void refreshClipPrompts(queryClient, scene) },
+  })
+  const conflict = !!draft && draft.promptVersion !== version
+  const validSelection = !draft || !refsChanged || validPictureSlots(draft.videoPrompt, draft.pictureIds.map((_, i) => ({ index: i + 1 })))
+  const canSave = draft && !conflict && !save.isPending && validSelection && draft.videoPrompt.trim() && (refsChanged || draft.videoPrompt !== clip.videoPrompt)
+
+  function readyPicture(ref: EpisodeImageResources['references'][string] | undefined) {
+    return ref?.status === 'ready' && ref.refUpdated && supportedReferenceImage(ref.file.name, ref.file.size)
+  }
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-gray-500">{scene.dramaBeat ? 'MiniMax H3 · 9:16' : 'DY Prompt'}</span>
+        <div className="flex gap-1">
+          {!draft && <button type="button" className="shrink-0 rounded border px-2 py-1 text-xs hover:bg-gray-50"
+            onClick={() => { save.reset(); setDraft({ videoPrompt: clip.videoPrompt, promptVersion: version, pictureIds: currentIds }) }}>แก้ไขพรอมป์</button>}
+          <DownloadButton text={clip.videoPrompt} filename={`${clip.clipCode}.md`} />
+          <CopyButton text={clip.videoPrompt} />
+        </div>
+      </div>
+      {draft ? (
+        <form className="space-y-2" onSubmit={event => { event.preventDefault(); if (canSave) save.mutate(draft) }}>
+          <fieldset className="rounded border bg-white p-3" disabled={save.isPending || conflict}>
+            <legend className="px-1 text-sm font-medium">เลือกภาพ Ref ({draft.pictureIds.length}/{MAX_REFERENCE_IMAGES})</legend>
+            <p className="mb-2 text-xs text-slate-600">เลข Picture จะเรียงตามรายการที่เลือก ตรวจคำกำกับในพรอมป์อีกครั้งเมื่อเอาภาพออก</p>
+            <div className="grid max-h-64 gap-2 overflow-y-auto sm:grid-cols-2">
+              {choices.map(choice => {
+                const number = draft.pictureIds.indexOf(choice.id) + 1
+                const ref = choice.key ? resources.references[choice.key] : undefined
+                const isExisting = 'existingIndex' in choice.selection
+                const disabled = !number && (draft.pictureIds.length >= MAX_REFERENCE_IMAGES || (!isExisting && !readyPicture(ref)))
+                return (
+                  <label key={choice.id} className="flex min-w-0 items-center gap-2 rounded border p-2 text-xs has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50">
+                    <input type="checkbox" checked={number > 0} disabled={disabled} onChange={event => {
+                      const next = event.target.checked ? [...draft.pictureIds, choice.id] : draft.pictureIds.filter(id => id !== choice.id)
+                      setDraft({ ...draft, pictureIds: next, videoPrompt: updateDraftPictures(draft.videoPrompt, draft.pictureIds, next) })
+                    }} />
+                    {ref?.status === 'ready' && <PictureThumbnail file={ref.file} />}
+                    <span className="min-w-0 break-words">
+                      {choice.name}
+                      {number > 0 && <span className="block font-mono text-blue-800">Picture {number}</span>}
+                      {!isExisting && !readyPicture(ref) && <span className="block text-amber-800">รออัปเดต Ref หรือใช้ไฟล์ภาพที่รองรับ</span>}
+                    </span>
+                  </label>
+                )
+              })}
+            </div>
+            <button type="button" onClick={onImages} className="mt-2 text-xs text-blue-700 underline">จัดการภาพในขั้น 5</button>
+          </fieldset>
+          <label htmlFor={promptId} className="sr-only">แก้ไขพรอมป์ {clip.clipCode}</label>
+          <textarea id={promptId} value={draft.videoPrompt} rows={16} maxLength={100_000} spellCheck={false} autoFocus
+            readOnly={save.isPending} onChange={event => setDraft({ ...draft, videoPrompt: event.target.value })}
+            className="w-full resize-y rounded border bg-white p-3 font-mono text-sm leading-relaxed" />
+          {conflict && <p role="alert" className="text-sm text-amber-800">
+            มีพรอมป์เวอร์ชันใหม่แล้ว คุณยังคัดลอกข้อความที่แก้อยู่ได้ กดยกเลิกแล้วเปิดแก้ไขอีกครั้งเพื่อใช้เวอร์ชันล่าสุด
+          </p>}
+          {!validSelection && <p role="alert" className="text-sm text-amber-800">
+            {draft.pictureIds.length ? 'ตรวจให้เลข Picture ในพรอมป์ตรงกับภาพที่เลือก' : 'เลือกภาพอ้างอิงอย่างน้อย 1 รูป'}
+          </p>}
+          {save.isError && !conflict && <p role="alert" className="text-sm text-red-700">
+            {save.error instanceof Error ? save.error.message : 'บันทึกพรอมป์ไม่สำเร็จ'}
+          </p>}
+          <div className="flex gap-2">
+            <button type="submit" disabled={!canSave} className="rounded bg-blue-700 px-3 py-2 text-sm text-white hover:bg-blue-800 disabled:opacity-40">
+              {save.isPending ? 'กำลังบันทึก…' : 'บันทึกพรอมป์'}
+            </button>
+            <button type="button" disabled={save.isPending} onClick={() => setDraft(undefined)}
+              className="rounded border px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-40">ยกเลิก</button>
+          </div>
+        </form>
+      ) : (
+        <pre className="max-h-80 overflow-x-auto whitespace-pre-wrap rounded border bg-white p-3 font-mono text-xs leading-relaxed">{clip.videoPrompt}</pre>
+      )}
+    </>
+  )
+}
+
 function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings, generationCount, updatingFromShots, visible, onSetup, onImages, projectRatio }: {
   scene: Scene; projectId: string; episodeNumber: number; resources: EpisodeImageResources; settings?: RunningHubSettings
   generationCount?: number; updatingFromShots: boolean; visible: boolean; projectRatio?: string
@@ -72,35 +200,70 @@ function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings,
 
   const regen = useMutation({
     mutationFn: () => promptsApi.generateScene(scene._id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['scene-clips', scene._id] }),
+    onSuccess: () => refreshClipPrompts(qc, scene),
+  })
+  const review = useMutation({
+    mutationFn: ({ clipCode, passed, promptVersion }: { clipCode: string; passed: boolean; promptVersion: number }) =>
+      promptsApi.reviewClip(scene._id, clipCode, { passed, promptVersion }),
+    onSettled: () => refreshClipPrompts(qc, scene),
   })
 
   const savedClips: Clip[] = (open ? sceneDetail?.clips ?? scene.clips : scene.clips ?? sceneDetail?.clips) ?? []
   const clips = updatingFromShots ? [] : savedClips.filter(clip => !clip.stale)
+  const reviewableClips = clips.filter(clip => clip.videoPrompt.trim())
   const hasPrompts = clips.some(c => c.videoPrompt)
+  const passedClips = clips.filter(clip => clip.reviewedPromptVersion === (clip.promptVersion ?? 1)).length
+  const scenePassed = passedClips > 0 && passedClips === savedClips.length
   const allPrompts = clips.map(c => c.videoPrompt).filter(Boolean).join('\n\n---\n\n')
   const sceneCode = (scene as any).sceneCode ?? scene._id
 
   return (
-    <div className="border rounded-lg overflow-hidden">
-      <button onClick={() => setOpen(o => !o)}
-        className="w-full flex justify-between items-center px-4 py-3 bg-white hover:bg-gray-50 text-left">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="font-mono text-xs text-gray-400">{sceneCode}</span>
-          <span className="font-medium">{scene.title}</span>
-          <span className="text-xs text-gray-400">{scene.estDurationSec}s</span>
-          {hasPrompts && (
-            <span className="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded">✔ {clips.length} clips</span>
-          )}
-          {generationCount !== undefined && (
-            <span className="whitespace-nowrap rounded bg-violet-100 px-1.5 py-0.5 text-xs font-medium text-violet-800"
-              title="จำนวนงานสร้างวิดีโอที่ RunningHub รับจากซีนนี้">
-              Gen {generationCount} ครั้ง
-            </span>
-          )}
-        </div>
-        <span className="text-gray-400 text-sm">{open ? '▲' : '▼'}</span>
-      </button>
+    <div className={`border rounded-lg overflow-hidden ${scenePassed ? 'border-green-400' : ''}`}>
+      <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${scenePassed ? 'bg-green-50' : 'bg-white'}`}>
+        <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)}
+          className={`flex min-w-0 flex-1 items-center justify-between gap-3 px-4 py-3 text-left ${scenePassed ? 'hover:bg-green-100' : 'hover:bg-gray-50'}`}>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-mono text-xs text-gray-400">{sceneCode}</span>
+            <span className="font-medium">{scene.title}</span>
+            <span className="text-xs text-gray-400">{scene.estDurationSec}s</span>
+            {hasPrompts && (
+              <span className="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded">✔ {clips.length} clips</span>
+            )}
+            {passedClips > 0 && (
+              <span className="rounded bg-green-100 px-1.5 py-0.5 text-xs font-medium text-green-800">
+                ผ่านแล้ว {passedClips}/{savedClips.length}
+              </span>
+            )}
+            {generationCount !== undefined && (
+              <span className="whitespace-nowrap rounded bg-violet-100 px-1.5 py-0.5 text-xs font-medium text-violet-800"
+                title="จำนวนงานสร้างวิดีโอที่ RunningHub รับจากซีนนี้">
+                Gen {generationCount} ครั้ง
+              </span>
+            )}
+          </div>
+          <span className="text-gray-400 text-sm">{open ? '▲' : '▼'}</span>
+        </button>
+        {reviewableClips.length > 0 && (
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5 px-3 py-2">
+            {reviewableClips.map(clip => {
+              const promptVersion = clip.promptVersion ?? 1
+              const passed = clip.reviewedPromptVersion === promptVersion
+              return (
+                <button key={clip.clipCode} type="button" aria-label={`ทำเครื่องหมายว่าผ่าน ${clip.clipCode}`} aria-pressed={passed}
+                  disabled={review.isPending || regen.isPending}
+                  onClick={() => review.mutate({ clipCode: clip.clipCode, passed: !passed, promptVersion })}
+                  className={`whitespace-nowrap rounded border px-2.5 py-1.5 text-xs font-medium disabled:opacity-50 ${passed
+                    ? 'border-green-400 bg-green-100 text-green-800 hover:bg-green-200' : 'border-gray-300 bg-white hover:bg-gray-50'}`}>
+                  {clips.length > 1 && <span className="mr-1 font-mono">{clip.clipCode.split('-').at(-1)}</span>}
+                  {review.isPending && review.variables?.clipCode === clip.clipCode ? 'กำลังบันทึก…'
+                    : passed ? '✓ ผ่านแล้ว' : 'ทำเครื่องหมายว่าผ่าน'}
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </div>
+      {review.isError && <p role="alert" className="px-4 pb-2 text-xs text-red-700">{review.error.message}</p>}
       <div hidden={!open} className="border-t bg-gray-50 px-4 pb-4 pt-3 space-y-4">
         {updatingFromShots ? (
           <p role="status" className="text-sm text-blue-700">กำลังอัปเดต Video Prompt จากช็อตที่อนุมัติ…</p>
@@ -128,44 +291,59 @@ function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings,
             <CopyButton text={allPrompts} label={`copy ทั้ง ${clips.length} clips`} />
           </div>
         )}
-        {clips.map((clip, i) => (
-          <div key={clip.clipCode} className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-sm font-medium">{clip.clipCode}</span>
-              <span className="text-xs text-gray-500">{clip.durationSec}s{scene.dramaBeat && ` · ${clip.startOffsetSec}–${clip.startOffsetSec + clip.durationSec}s ของตอน`}</span>
-              <span className="text-xs text-gray-400">คลิป {i + 1}/{clips.length} ของซีน</span>
-              {clip.promptRevision ? (
-                <span className="ml-auto rounded bg-violet-100 px-2 py-0.5 text-xs font-semibold text-violet-800">
-                  อัปเดตจากคอมเมนต์ · v{clip.promptVersion}
-                </span>
-              ) : <span className="text-xs text-gray-400 ml-auto">v{clip.promptVersion ?? 1}</span>}
-            </div>
-            {clip.videoPrompt ? (
-              <div className="space-y-2">
-                <ReferenceSlots clip={clip} resources={resources} />
-                <div className="flex justify-between items-center">
-                  <span className="text-xs text-gray-500">{scene.dramaBeat ? 'MiniMax H3 · 9:16' : 'DY Prompt'}</span>
-                  <div className="flex gap-1">
-                    <DownloadButton text={clip.videoPrompt} filename={`${clip.clipCode}.md`} />
-                    <CopyButton text={clip.videoPrompt} />
-                  </div>
-                </div>
-                <pre className="text-xs bg-white border rounded p-3 whitespace-pre-wrap font-mono leading-relaxed overflow-x-auto max-h-80">
-                  {clip.videoPrompt}
-                </pre>
-                {clip.promptRevision && (
-                  <p className="whitespace-pre-wrap break-words rounded bg-violet-50 px-3 py-2 text-xs text-violet-900">
-                    <span className="font-semibold">คอมเมนต์ล่าสุด</span>{' '}{clip.promptRevision.comment}
-                  </p>
-                )}
-                <RunningHubClip scene={scene} clip={clip} projectId={projectId} episodeNumber={episodeNumber} resources={resources}
-                  settings={settings} visible={visible && open} onSetup={onSetup} onImages={onImages} projectRatio={projectRatio} />
+        {clips.map((clip, i) => {
+          const passed = clip.reviewedPromptVersion === (clip.promptVersion ?? 1)
+          return (
+            <div key={clip.clipCode} className={`space-y-2 rounded-lg border p-3 ${passed ? 'border-green-400 bg-green-50' : 'border-transparent'}`}>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-sm font-medium">{clip.clipCode}</span>
+                <span className="text-xs text-gray-500">{clip.durationSec}s{scene.dramaBeat && ` · ${clip.startOffsetSec}–${clip.startOffsetSec + clip.durationSec}s ของตอน`}</span>
+                <span className="text-xs text-gray-400">คลิป {i + 1}/{clips.length} ของซีน</span>
+                {clip.promptRevision ? (
+                  <span className="ml-auto rounded bg-violet-100 px-2 py-0.5 text-xs font-semibold text-violet-800">
+                    {clip.promptRevision.kind === 'manual' ? 'แก้ไขด้วยตนเอง' : 'อัปเดตจากคอมเมนต์'} · v{clip.promptVersion}
+                  </span>
+                ) : <span className="text-xs text-gray-400 ml-auto">v{clip.promptVersion ?? 1}</span>}
               </div>
-            ) : (
-              <div className="text-xs text-gray-400 bg-white border rounded p-3">ยังไม่มี prompt</div>
-            )}
-          </div>
-        ))}
+              {clip.videoPrompt ? (
+                <div className="space-y-2">
+                  <ReferenceSlots clip={clip} resources={resources} />
+                  {clip.promptRevision?.comment && (
+                    <p className="whitespace-pre-wrap break-words rounded bg-violet-50 px-3 py-2 text-xs text-violet-900">
+                      <span className="font-semibold">คอมเมนต์ล่าสุด</span>{' '}{clip.promptRevision.comment}
+                    </p>
+                  )}
+                  {!!clip.promptRevision?.selectedReferences?.length && (
+                    <p className="break-words text-xs text-slate-700">
+                      <span className="font-semibold">Ref ที่เลือกจากคอมเมนต์</span>{' '}
+                      {clip.promptRevision.selectedReferences.map(ref => `Picture ${ref.index} · ${ref.name}`).join(', ')}
+                    </p>
+                  )}
+                  {!!clip.promptRevision?.changedLines?.length && (
+                    <details className="rounded border border-violet-200 bg-white p-2 text-xs">
+                      <summary className="cursor-pointer font-medium text-violet-800">
+                        ดูบรรทัดที่เปลี่ยนใน v{clip.promptVersion}
+                        {!!clip.promptRevision.shotNumbers?.length && ` · Shot ${clip.promptRevision.shotNumbers.join(', ')}`}
+                      </summary>
+                      <ul className="mt-2 max-h-56 space-y-1 overflow-auto">
+                        {clip.promptRevision.changedLines.map(({ kind, text }, index) => (
+                          <li key={index} className={`break-words rounded px-2 py-1 ${kind === 'added' ? 'bg-green-50 text-green-900' : 'bg-red-50 text-red-900'}`}>
+                            <span className="mr-1 font-semibold">{kind === 'added' ? 'ใหม่' : 'เดิม'}</span>{text}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                  <ClipPromptEditor scene={scene} clip={clip} resources={resources} onImages={onImages} />
+                  <RunningHubClip scene={scene} clip={clip} projectId={projectId} episodeNumber={episodeNumber} resources={resources}
+                    settings={settings} visible={visible && open} onSetup={onSetup} onImages={onImages} projectRatio={projectRatio} />
+                </div>
+              ) : (
+                <div className="text-xs text-gray-400 bg-white border rounded p-3">ยังไม่มี prompt</div>
+              )}
+            </div>
+          )
+        })}
       </div>
     </div>
   )
@@ -519,6 +697,15 @@ function AutoGenQueue({ scenes, projectId, resources, settings, episodeId }: {
   }
 
   const queue: QueueItem[] = clipsWithPrompts.filter(({ scene }) => selected.has(scene._id))
+  const currentSend = useRef<ReturnType<typeof runningHubApi.send> | null>(null)
+  const queueWork = {
+    label: 'RunningHub กำลังสร้างวิดีโอจากคิว',
+    cancel: async () => {
+      abortRef.current = true
+      const result = await currentSend.current?.catch(() => undefined)
+      if (result) await runningHubApi.cancelVideo(result.job.id)
+    },
+  }
 
   const pollUntilDone = useCallback(async (sceneId: string, clipCode: string, promptVersion: number) => {
     const jobKey = ['runninghub-job', sceneId, clipCode, promptVersion]
@@ -536,34 +723,43 @@ function AutoGenQueue({ scenes, projectId, resources, settings, episodeId }: {
   const start = async () => {
     if (!queue.length) return
     abortRef.current = false
+    const done = trackAiWork(queueWork)
     setRunning(true)
     const statuses: Record<string, ItemStatus> = {}
     queue.forEach(({ clip }) => { statuses[clip.clipCode] = 'pending' })
     setProgress({ done: 0, total: queue.length, current: '', statuses: { ...statuses } })
 
-    for (let i = 0; i < queue.length; i++) {
-      if (abortRef.current) break
-      const { scene, clip } = queue[i]
-      const label = `${scene.sceneCode} · ${clip.clipCode}`
-      statuses[clip.clipCode] = 'sending'
-      setProgress(p => ({ ...p, current: label, statuses: { ...statuses } }))
-      try {
-        const body = await buildSendFormData(clip, projectId, resources)
-        const result = await runningHubApi.send(scene._id, clip.clipCode, body)
-        qc.setQueryData(['runninghub-job', scene._id, clip.clipCode, clip.promptVersion], result)
-        void qc.invalidateQueries({ queryKey: ['runninghub-history', scene._id, clip.clipCode] })
-        statuses[clip.clipCode] = 'waiting'
-        setProgress(p => ({ ...p, statuses: { ...statuses } }))
-        const finalStatus = await pollUntilDone(scene._id, clip.clipCode, clip.promptVersion ?? 1)
-        statuses[clip.clipCode] = finalStatus === 'succeeded' ? 'done' : 'error'
-      } catch {
-        statuses[clip.clipCode] = 'error'
+    try {
+      for (let i = 0; i < queue.length; i++) {
+        if (abortRef.current) break
+        const { scene, clip } = queue[i]
+        const label = `${scene.sceneCode} · ${clip.clipCode}`
+        statuses[clip.clipCode] = 'sending'
+        setProgress(p => ({ ...p, current: label, statuses: { ...statuses } }))
+        try {
+          const body = await buildSendFormData(clip, projectId, resources)
+          if (abortRef.current) break
+          currentSend.current = runningHubApi.send(scene._id, clip.clipCode, body)
+          const result = await currentSend.current
+          qc.setQueryData(['runninghub-job', scene._id, clip.clipCode, clip.promptVersion], result)
+          void qc.invalidateQueries({ queryKey: ['runninghub-history', scene._id, clip.clipCode] })
+          statuses[clip.clipCode] = 'waiting'
+          setProgress(p => ({ ...p, statuses: { ...statuses } }))
+          const finalStatus = await pollUntilDone(scene._id, clip.clipCode, clip.promptVersion ?? 1)
+          statuses[clip.clipCode] = finalStatus === 'succeeded' ? 'done' : finalStatus === 'cancelled' ? 'pending' : 'error'
+        } catch {
+          statuses[clip.clipCode] = abortRef.current ? 'pending' : 'error'
+        } finally {
+          currentSend.current = null
+        }
+        setProgress(p => ({ ...p, done: i + 1, statuses: { ...statuses } }))
+        void qc.invalidateQueries({ queryKey: runningHubCountsKey(episodeId) })
       }
-      setProgress(p => ({ ...p, done: i + 1, statuses: { ...statuses } }))
-      void qc.invalidateQueries({ queryKey: runningHubCountsKey(episodeId) })
+    } finally {
+      done()
+      setRunning(false)
+      setProgress(p => ({ ...p, current: '' }))
     }
-    setRunning(false)
-    setProgress(p => ({ ...p, current: '' }))
   }
 
   const configured = !!settings?.keySet && !!settings.workflowId
@@ -591,7 +787,7 @@ function AutoGenQueue({ scenes, projectId, resources, settings, episodeId }: {
             {running ? `กำลัง gen… (${progress.done}/${progress.total})` : `▶ Generate ${queue.length} clips`}
           </button>
           {running && (
-            <button type="button" onClick={() => { abortRef.current = true }}
+            <button type="button" onClick={() => void confirmAiCancellation([queueWork])}
               className="text-xs px-2 py-1 border border-red-300 text-red-600 rounded hover:bg-red-50">หยุด</button>
           )}
         </div>
@@ -740,7 +936,7 @@ export function VideoPromptsStep({ episodeId, episodeNumber, projectId, resource
         ] as const).map(t => (
           <button
             key={t.key}
-            onClick={() => setTab(t.key)}
+            onClick={() => { if (tab !== t.key) changeAiTab(() => setTab(t.key)) }}
             className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
               tab === t.key
                 ? 'border-purple-600 text-purple-700'

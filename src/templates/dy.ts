@@ -8,9 +8,10 @@
 import type { SceneVideoPromptDraftType, ShotDraftType } from "../schemas/llm.js";
 import { splitIntoClips, type ShotForSplit } from "../services/clipSplitter.js";
 import { characterImageKey, locationImageKey, propImageKey } from "../utils/imageReferenceKeys.js";
-import type { VideoReferenceSlot } from "../utils/videoClipInputs.js";
-import { cameraSetupDirection } from "../utils/dramaCamera.js";
+import { exceedsPromptImageLimit, PromptImageLimitError, type VideoReferenceSlot } from "../utils/videoClipInputs.js";
+import { cameraMovementDirection, cameraSetupDirection } from "../utils/dramaCamera.js";
 import { clipOpeningContinuity } from "./clipOpening.js";
+import { namedCharacterDescription } from "../utils/videoReferenceNames.js";
 
 // ---- Types ----
 
@@ -19,6 +20,7 @@ export type SubjectDef = {
   role: "location" | "character" | "prop";
   entityId: string;
   block: string;
+  characterName?: string;
   pictureRef?: number;
   reference?: Omit<VideoReferenceSlot, "index" | "role">;
   speakerIndex?: number;
@@ -31,6 +33,7 @@ export type ClipContext = {
   shots: ShotDraftType[];
   subjects: SubjectDef[];
   referencePictures: Array<{ index: number; description: string }>;
+  extraSelectedPictures?: VideoReferenceSlot[];
   dialogueLanguage: string;
   openingBlocking?: string;
 };
@@ -41,9 +44,10 @@ export type DYAssembleInput = {
   locationId: string;
   locationBlock: string;
   locationName: string;
-  characters: Array<{ id: string; appearanceBlock: string; name: string; resourceKey?: string }>;
+  characters: Array<{ id: string; appearanceBlock: string; name: string; characterName?: string; resourceKey?: string }>;
   props: Array<{ id: string; name: string; visualPrompt: string }>;
   referencePictures: Array<{ index: number; description: string }>;
+  selectedReferences?: VideoReferenceSlot[];
   dialogueLanguage: string;
   clipPolicy: { maxClipSec: number; targetClipSec: number; minClipSec: number };
   promptPrefix?: string;
@@ -108,6 +112,7 @@ export function assembleDY(input: DYAssembleInput): DYAssembleResult {
         role: "character" as const,
         entityId: c.id,
         block: c.appearanceBlock,
+        characterName: c.characterName,
         pictureRef: referencePictures.length > 1 ? 2 : (referencePictures.length > 0 ? 1 : undefined),
         reference: { name: c.name, resourceKey: c.resourceKey ?? characterImageKey(c.id) },
       })),
@@ -129,8 +134,12 @@ export function assembleDY(input: DYAssembleInput): DYAssembleResult {
       });
     });
 
-    const referenceSlots: VideoReferenceSlot[] = [];
-    if (!referencePictures.length) {
+    const referenceSlots: VideoReferenceSlot[] = input.selectedReferences?.slice() ?? [];
+    if (input.selectedReferences) {
+      for (const subject of subjects) {
+        subject.pictureRef = referenceSlots.find(slot => slot.resourceKey === subject.reference?.resourceKey)?.index;
+      }
+    } else if (!referencePictures.length) {
       for (const subject of subjects) {
         if (!subject.reference) continue;
         subject.pictureRef = referenceSlots.length + 1;
@@ -156,9 +165,11 @@ export function assembleDY(input: DYAssembleInput): DYAssembleResult {
       shots: clipShots,
       subjects,
       referencePictures,
+      extraSelectedPictures: input.selectedReferences?.filter(slot => !subjects.some(subject => subject.pictureRef === slot.index)),
       dialogueLanguage,
       openingBlocking,
     }, draft, locationName, promptPrefix, artStyle, aspectRatio, negativePrompt);
+    if (exceedsPromptImageLimit(prompt, referencePictures.length || referenceSlots.length)) throw new PromptImageLimitError();
 
     clips.push({
       durationSec: clipDuration,
@@ -195,17 +206,24 @@ function buildDYPrompt(
       const picRef = subj.pictureRef ? ` shown in <Picture ${subj.pictureRef}>` : "";
       lines.push(`<Subject ${subj.index}> is the prop "${subj.entityId}"${picRef}: ${subj.block}.`);
     } else {
+      if (subj.characterName && subj.pictureRef && !ctx.referencePictures.length) {
+        lines.push(`<Subject ${subj.index}>: <Picture ${subj.pictureRef}>[${namedCharacterDescription(subj.block, subj.characterName)}]`);
+        continue;
+      }
       const picRef = subj.pictureRef
         ? ctx.referencePictures.length
           ? ` shown in <Picture 1> and in the ${subj.index === 2 ? "left" : "right"} close-up of <Picture ${subj.pictureRef}>`
           : ` shown in <Picture ${subj.pictureRef}>`
         : "";
-      lines.push(`<Subject ${subj.index}> is the character${picRef}, ${subj.block}.`);
+      lines.push(`<Subject ${subj.index}> is ${subj.characterName ?? "the character"}${picRef}, ${subj.block}.`);
     }
   }
 
   // summary
-  const picDescs = ctx.referencePictures.map((p) => `<Picture ${p.index}> provides ${p.description}`).join("; ");
+  const picDescs = [
+    ...ctx.referencePictures.map(p => `<Picture ${p.index}> provides ${p.description}`),
+    ...(ctx.extraSelectedPictures ?? []).map(p => `<Picture ${p.index}> is a selected ${p.role} reference for ${p.name}`),
+  ].join("; ");
   const contNote = ctx.clipIndex > 0 ? ` This clip continues directly from clip ${ctx.clipIndex}.` : "";
   lines.push(`\nsummary:`);
   lines.push(`[reference generation] The target is a ${ctx.durationSec}-second ${draft.visualTone} ${draft.sceneType} in ${artStyle} style.${aspectRatio ? ` Aspect ratio: ${aspectRatio}.` : ""} ${picDescs}.${contNote} The scene progresses through ${ctx.shots.length} connected shots, with all dialogue performed naturally in ${ctx.dialogueLanguage}.`);
@@ -248,8 +266,9 @@ function buildDYPrompt(
       .join(" ");
     const cameraAngle = sh.cameraAngle ? `Camera angle: ${sh.cameraAngle}. ` : "";
     const cameraSetup = sh.cameraSetup ? `${cameraSetupDirection(sh.cameraSetup)} ` : "";
+    const movement = cameraMovementDirection(sh.cameraMovementType);
     const camera = sh.camera?.trim() ? `Camera: ${sh.camera.trim().replace(/[.!?]$/, "")}. ` : "";
-    lines.push(`\n[Shot ${i + 1}] ${timeStr}${cameraAngle}${cameraSetup}${camera}${desc}${dialogueStr ? " " + dialogueStr : ""}`);
+    lines.push(`\n[Shot ${i + 1}] ${timeStr}${cameraAngle}${cameraSetup}${movement ? movement + " " : ""}${camera}${desc}${dialogueStr ? " " + dialogueStr : ""}`);
     if (i === 0 && ctx.openingBlocking !== undefined) lines.push(clipOpeningContinuity(ctx.openingBlocking));
     timeMs += sh.durationSec * 1000;
   }

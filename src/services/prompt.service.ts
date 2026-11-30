@@ -1,6 +1,7 @@
 import { Types } from "mongoose";
 import { z } from "zod";
 import { callStructured } from "../llm/client.js";
+import { checkAiCancellation } from "../llm/aiWork.js";
 import { loadPrompt } from "../llm/prompts.js";
 import { SceneVideoPromptDraft, type SceneVideoPromptDraftType } from "../schemas/llm.js";
 import { Character } from "../models/Character.js";
@@ -12,8 +13,11 @@ import { runShortDramaPrompt, type CharacterReference, type DramaScene, type Pro
 import { assembleDY } from "../templates/dy.js";
 import { usesLatinVideoDirection, usesLatinVideoPrompt, videoPromptStructure } from "../utils/videoPromptLanguage.js";
 import { outfitImageKeys } from "../utils/imageReferenceKeys.js";
-import { cameraAngleFromDirection, cameraSetupDirection, isPortraitRatio, type CameraSetup, type DramaCameraAngle, type PortraitFraming } from "../utils/dramaCamera.js";
+import { hasMissingClipPrompts } from "../utils/videoClipInputs.js";
+import { knownLatinCharacterName, LatinCharacterName } from "../utils/videoReferenceNames.js";
+import { cameraAngleFromDirection, cameraMovementDirection, cameraSetupDirection, isPortraitRatio, type CameraMovementType, type CameraSetup, type DramaCameraAngle, type PortraitFraming } from "../utils/dramaCamera.js";
 import { continuesFromNeighbor, validateSceneCameraHandoff } from "./sceneCameraHandoff.js";
+import { resolveSceneShotReferences } from "./manualPromptReferences.js";
 
 // S4a: LLM สร้างแค่ visual description + camera ต่อ shot
 // S4b: map dialogue จาก S3 + แบ่ง clips + ประกอบ DY prompt
@@ -27,6 +31,7 @@ const ShotVisualResult = z.object({
   soundscape: z.string(),
   music: z.string(),
   retentionNotes: z.record(z.string(), z.string()).default({}),
+  characterNames: z.record(LatinCharacterName).default({}),
   shots: z.array(z.object({
     order: z.number().int(),
     camera: z.string(),        // e.g. "slow push-in, eye-level"
@@ -37,11 +42,16 @@ const ShotVisualResult = z.object({
 });
 
 export async function runPromptGeneration(
-  sceneId: string
+  sceneId: string, { missingOnly = false }: { missingOnly?: boolean } = {},
 ): Promise<{ clips: Array<{ durationSec: number; prompt: string }>; validationErrors: string[] }> {
   const baseScene = await Scene.findById(sceneId).lean<DramaScene>();
   if (!baseScene) throw new Error(`Scene ${sceneId} not found`);
+  if (missingOnly && !hasMissingClipPrompts(baseScene)) return { clips: [], validationErrors: [] };
   if (baseScene.dramaBeat) return runShortDramaPrompt(baseScene);
+  const selectedReferences = await resolveSceneShotReferences(baseScene.projectId, baseScene.shotReferenceKeys);
+  if (baseScene.shotReferenceKeys !== undefined && !selectedReferences) {
+    throw new Error("ภาพอ้างอิงที่เลือกในขั้น 4 เปลี่ยนแล้ว กรุณาตรวจรายการอีกครั้ง");
+  }
 
   const scene = await Scene.findById(sceneId)
     .populate<{ locationId: { _id: Types.ObjectId; name: string; locationBlock: string } }>("locationId", "name locationBlock")
@@ -66,6 +76,8 @@ export async function runPromptGeneration(
     _id: Types.ObjectId; order: number; durationSec: number;
     breakQuality: string; shotType: string; camera?: string; cameraAngle?: DramaCameraAngle; action: string; emotion: string;
     cameraSetup?: CameraSetup;
+    cameraMovementType?: CameraMovementType;
+    cameraMovement?: string;
     portraitFraming?: PortraitFraming | null;
     direction?: { blocking: string; endBlocking?: string; performance: string; cut: string; backgroundActivity: string };
     characterIds: Types.ObjectId[];
@@ -89,7 +101,11 @@ export async function runPromptGeneration(
     }),
   );
   const charIdToId = new Map(characters.map(c => [c._id.toString(), c._id.toString()]));
-  const charContext = characters.map((c) => `- ID: ${c._id} | name: ${c.name}`).join("\n");
+  const latinNames = new Map(characters.map(character => [String(character._id), knownLatinCharacterName(character)]));
+  const charContext = characters.map(c => {
+    const name = latinNames.get(String(c._id));
+    return `- ID: ${c._id} | name: ${c.name}${name ? ` | Latin spelling: ${name}` : ""}`;
+  }).join("\n");
 
   const propContext = props.length > 0
     ? props.map(p => `- ${p.name}: ${p.visualPrompt}`).join("\n")
@@ -108,7 +124,7 @@ export async function runPromptGeneration(
         maxTokens: 2000,
       });
       if (tx.actions.length === s3shots.length) translatedActions = tx.actions;
-    } catch { /* ใช้ action เดิม */ }
+    } catch { checkAiCancellation(); /* ใช้ action เดิม */ }
   }
 
   const styleGuide = (project as unknown as { styleGuide?: { artStyle?: string; aspectRatio?: string; promptPrefix?: string; negativePrompt?: string } }).styleGuide;
@@ -123,6 +139,8 @@ export async function runPromptGeneration(
       `Shot ${sh.order} [${sh.shotType}] ${sh.durationSec}s [${sh.breakQuality}]${hasDialogue ? " [HAS_DIALOGUE — use MLS or closer]" : ""}`,
       `  action: ${translatedActions[i]}`,
       sh.camera ? `  planned camera: ${sh.camera}` : null,
+      cameraMovementDirection(sh.cameraMovementType),
+      sh.cameraMovement ? `  movement details (follow the preset when supplied): ${sh.cameraMovement}` : null,
       sh.cameraAngle ? `  planned camera angle: ${sh.cameraAngle}` : null,
       sh.cameraSetup ? `  planned camera setup: ${cameraSetupDirection(sh.cameraSetup)}` : null,
       sh.portraitFraming && isPortraitRatio(styleGuide?.aspectRatio ?? "16:9")
@@ -163,6 +181,7 @@ For EACH of the ${s3shots.length} shots above, provide:
   • DO NOT include dialogue text here
 
 Also provide scene-level fields: title, sceneType, summary, visualTone, soundscape, music, retentionNotes
+Return characterNames keyed by ID for each character that has no Latin spelling above. Romanize the actual supplied name, for example ฟ้า → Fah; translate a family designation only if it is the actual Bible name.
 When the plan supplies direction.endBlocking, translate it to the shot's endBlocking as a plain English snapshot, without clip-local subject numbers. Return empty openingBlocking when there is no previous end state.
 
 ## Return JSON:
@@ -170,6 +189,7 @@ When the plan supplies direction.endBlocking, translate it to the shot's endBloc
   "title": "...", "sceneType": "...", "summary": "...", "visualTone": "...",
   "soundscape": "...", "music": "...", "openingBlocking": "",
   "retentionNotes": { "<characterId>": "what to preserve visually" },
+  "characterNames": { "<characterId>": "Latin spelling of the supplied name" },
   "shots": [
     { "order": 1, "camera": "...", "lighting": "...", "description": "...", "endBlocking": "" },
     ...exactly ${s3shots.length} shots...
@@ -177,13 +197,14 @@ When the plan supplies direction.endBlocking, translate it to the shot's endBloc
 }`;
 
   const { data: visual } = await callStructured({
-    system: loadPrompt("s4a-prompt.txt"),
+    system: [loadPrompt("s4a-prompt.txt"), loadPrompt("vehicle-continuity.txt")].join("\n\n"),
     user: userPrompt,
     schema: ShotVisualResult.refine(visual =>
       (!continuing || !previous?.endBlocking || !!visual.openingBlocking) &&
+      [...latinNames].every(([id, name]) => !!(name ?? visual.characterNames[id])) &&
       s3shots.every(shot => !shot.direction?.endBlocking ||
         visual.shots.some(output => output.order === shot.order && !!output.endBlocking)),
-      "Translate all supplied opening and ending blocking snapshots into English."),
+      "Translate all supplied opening and ending blocking snapshots into English and fill characterNames for IDs without a Latin spelling."),
     temperature: 0.3,
     maxTokens: 8000,
   });
@@ -213,6 +234,7 @@ When the plan supplies direction.endBlocking, translate it to the shot's endBloc
       camera: vis?.camera ?? "",
       endBlocking: vis?.endBlocking,
       cameraSetup: sh.cameraSetup,
+      cameraMovementType: sh.cameraMovementType,
       cameraAngle: sh.cameraAngle ?? cameraAngleFromDirection(sh.camera),
       lighting: vis?.lighting ?? "",
       description: vis?.description ?? translatedActions[i] ?? "",
@@ -253,16 +275,21 @@ When the plan supplies direction.endBlocking, translate it to the shot's endBloc
     locationName,
     characters: characters.map(c => {
       const id = String(c._id);
-      const outfit = c.outfits?.[0];
+      const keys = outfitImageKeys({ ...c, _id: id });
+      const chosenKey = selectedReferences?.find(slot => slot.resourceKey && keys.includes(slot.resourceKey))?.resourceKey;
+      const outfitIndex = chosenKey ? keys.indexOf(chosenKey) : 0;
+      const outfit = c.outfits?.[outfitIndex];
       return {
         id,
         appearanceBlock: [outfit?.referenceAppearance || c.appearanceBlock, outfit?.outfitPrompt || outfit?.description].filter(Boolean).join(". "),
-        name: outfit?.name ? `${c.name} · ${outfit.name}` : c.name,
-        resourceKey: outfitImageKeys({ ...c, _id: id })[0],
+        name: outfit?.name && !outfit.usesBaseReference ? `${c.name} · ${outfit.name}` : c.name,
+        characterName: latinNames.get(id) ?? visual.characterNames[id],
+        resourceKey: keys[outfitIndex],
       };
     }),
     props,
     referencePictures: [],
+    selectedReferences,
     dialogueLanguage,
     clipPolicy,
     promptPrefix: styleGuide?.promptPrefix ?? "DY",
@@ -271,43 +298,65 @@ When the plan supplies direction.endBlocking, translate it to the shot's endBloc
     negativePrompt: styleGuide?.negativePrompt,
   });
 
-  const clips = await Promise.all(assembledClips.map(async clip => {
+  const clipCode = (i: number) => `${sc.sceneCode}-C${String(i + 1).padStart(2, "0")}`;
+  const existingClips = new Map((baseScene.clips ?? []).flatMap(clip => clip.clipCode ? [[clip.clipCode, clip] as const] : []));
+  const pending = assembledClips.flatMap((clip, index) =>
+    missingOnly && existingClips.get(clipCode(index))?.videoPrompt?.trim() ? [] : [{ clip, index }]);
+  if (missingOnly && (baseScene.clips ?? []).some(previous => {
+    const i = assembledClips.findIndex((_, index) => clipCode(index) === previous.clipCode);
+    if (i < 0) return true;
+    return !!previous.videoPrompt?.trim() && (previous.durationSec !== assembledClips[i].durationSec ||
+      (previous.shotIds?.length && previous.shotIds.map(String).join(",") !== assembledClips[i].shotIds.map(id => String(s3shots[Number(id)]._id)).join(",")));
+  })) {
+    throw new Error("คลิปที่ยังไม่มีพรอมป์ไม่ตรงกับแผนช็อตปัจจุบัน กรุณาตรวจแผนของคลิปนี้");
+  }
+  const clips = await Promise.all(pending.map(async ({ clip }) => {
     if (usesLatinVideoPrompt(clip.prompt)) return clip;
     const structure = videoPromptStructure(clip.prompt);
+    const characterPrefixes = Array.from(clip.prompt.matchAll(/^<Subject \d+>: <Picture \d+>\[[^,\]\r\n]+(?:,|\])/gm), match => match[0]);
     const { data } = await callStructured({
-      system: "Translate the production text of this video prompt into idiomatic English, including location and appearance descriptions, shot directions, sound and delivery cues. Preserve the formatting, heading names, camera angle and lens/framing labels, timing, reference IDs and speaker IDs. Only approved speech inside existing <d> tags stays in its original language. Copy each entire <d> block exactly and leave it with its original speaker and shot. Return JSON with the full prompt as videoPrompt.",
+      system: "Translate the production text of this video prompt into idiomatic English, including location and appearance descriptions, shot directions, sound and delivery cues. Keep the Latin character names at the start of the picture descriptions exactly as written. Preserve formatting, headings, camera angle and lens/framing labels, timing, reference IDs and speaker IDs. Only approved speech inside existing <d> tags stays in its original language. Copy each entire <d> block exactly and leave it with its original speaker and shot. Return JSON with the full prompt as videoPrompt.",
       user: JSON.stringify({ videoPrompt: clip.prompt }),
       schema: z.object({ videoPrompt: z.string().trim().min(1) }).refine(
-        ({ videoPrompt }) => usesLatinVideoPrompt(videoPrompt) && videoPromptStructure(videoPrompt) === structure,
-        "Translate all text outside dialogue tags into English and preserve the tags and prompt structure.",
+        ({ videoPrompt }) => usesLatinVideoPrompt(videoPrompt) && videoPromptStructure(videoPrompt) === structure &&
+          characterPrefixes.every(prefix => videoPrompt.split(/\r?\n/u).some(line => line.startsWith(prefix))),
+        "Translate all production text into English and preserve character names, tags and prompt structure.",
       ),
       temperature: 0.1,
     });
     return { ...clip, prompt: data.videoPrompt };
   }));
 
-  const sceneClips = clips.map((clip, i) => ({
-    clipCode: `${sc.sceneCode}-C${String(i + 1).padStart(2, "0")}`,
-    shotIds: clip.shotIds.map(id => s3shots[Number(id)]._id),
-    startOffsetSec: clips.slice(0, i).reduce((s, c) => s + c.durationSec, 0),
-    durationSec: clip.durationSec,
-    referencePictures: [],
-    videoPrompt: clip.prompt,
-    referenceSlots: clip.referenceSlots,
-    speakerCharacterIds: clip.speakerCharacterIds,
-    promptVersion: (baseScene.clips[i]?.promptVersion ?? 0) + 1,
-    clipAssetId: null,
-    takes: [],
-    stale: false,
-  }));
-
-  await Scene.findByIdAndUpdate(sceneId, {
-    $set: {
-      videoPromptDraft: draft,
-      clips: sceneClips,
-      totalDurationSec: clips.reduce((s, c) => s + c.durationSec, 0),
-    },
+  const sceneClips = clips.map((clip, pendingIndex) => {
+    const i = pending[pendingIndex].index;
+    return {
+      clipCode: clipCode(i),
+      shotIds: clip.shotIds.map(id => s3shots[Number(id)]._id),
+      startOffsetSec: assembledClips.slice(0, i).reduce((s, c) => s + c.durationSec, 0),
+      durationSec: clip.durationSec,
+      referencePictures: [],
+      videoPrompt: clip.prompt,
+      referenceSlots: clip.referenceSlots,
+      speakerCharacterIds: clip.speakerCharacterIds,
+      promptVersion: (existingClips.get(clipCode(i))?.promptVersion ?? (!missingOnly ? baseScene.clips?.[i]?.promptVersion : undefined) ?? 0) + 1,
+      clipAssetId: null,
+      takes: [],
+      stale: false,
+    };
   });
 
-  return { clips, validationErrors };
+  const savedClips = missingOnly ? new Map(existingClips) : new Map();
+  for (const clip of sceneClips) savedClips.set(clip.clipCode, clip);
+  const merged = [...savedClips.entries()].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([, clip]) => clip);
+
+  checkAiCancellation();
+  const update = { $set: { videoPromptDraft: draft, clips: merged,
+    totalDurationSec: merged.reduce((sum, clip) => sum + (clip.durationSec ?? 0), 0) } };
+  if (missingOnly) {
+    const result = await Scene.updateOne({ _id: sceneId, updatedAt: baseScene.updatedAt }, update);
+    if (!result.matchedCount) throw new Error("ซีนเปลี่ยนระหว่างสร้างพรอมป์ กรุณาลองสร้างพรอมป์ที่เหลืออีกครั้ง");
+  } else await Scene.findByIdAndUpdate(sceneId, update);
+
+  const pendingNumbers = pending.map(({ index }) => `Clip ${index + 1}:`);
+  return { clips, validationErrors: missingOnly ? validationErrors.filter(error => pendingNumbers.some(prefix => error.startsWith(prefix))) : validationErrors };
 }

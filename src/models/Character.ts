@@ -14,6 +14,7 @@ const appearanceSchema = new Schema({
 
 const outfitSchema = new Schema({
   name: String, description: String,
+  usesBaseReference: Boolean,
   referenceAppearance: String,
   outfitPrompt: { type: String, default: "" },
   outfitSheetPrompt: { type: String, default: "" },
@@ -51,7 +52,9 @@ const characterSchema = new Schema({
   locationIds: [{ type: Types.ObjectId, ref: "Location" }],
   loraName: String,
   loraWeight: Number,
-  status: { type: String, enum: ["draft", "approved"], default: "draft" },
+  status: { type: String, enum: ["draft", "approved", "merged"], default: "draft" },
+  mergedInto: { type: Types.ObjectId, ref: "Character" },
+  singleImageReference: Boolean,
   needsReview: { type: Boolean, default: false },
   version: { type: Number, default: 1 },
 }, { timestamps: true });

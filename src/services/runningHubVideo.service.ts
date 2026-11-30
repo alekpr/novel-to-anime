@@ -14,10 +14,10 @@ import { Project } from "../models/Project.js";
 import { Scene } from "../models/Scene.js";
 import { withProjectActivity } from "./projectLifecycle.service.js";
 import {
-  createRunningHubTask, getRunningHubWorkflow, readRunningHubSettings, RunningHubError, runningHubTaskResult, uploadRunningHubImage,
+  cancelRunningHubTask, createRunningHubTask, getRunningHubWorkflow, readRunningHubSettings, RunningHubError, runningHubTaskResult, uploadRunningHubImage,
 } from "./runningHub.service.js";
 import { planWorkflow } from "../utils/runningHubWorkflow.js";
-import { supportedReferenceImage, validPictureSlots, videoDuration, videoRatio, supportedReferenceAudio, MAX_REFERENCE_AUDIOS } from "../utils/videoClipInputs.js";
+import { exceedsPromptImageLimit, MAX_REFERENCE_IMAGES, PROMPT_IMAGE_LIMIT_MESSAGE, supportedReferenceImage, validPictureSlots, videoDuration, videoRatio, supportedReferenceAudio, MAX_REFERENCE_AUDIOS, validAudioReferenceBindings, type VideoAudioReferenceSlot } from "../utils/videoClipInputs.js";
 import { isDramaClipDuration } from "../utils/shortDrama.js";
 import { usesLatinVideoPrompt } from "../utils/videoPromptLanguage.js";
 
@@ -25,7 +25,7 @@ export const runningHubVideoKey = "runninghub-video";
 type VideoScene = {
   _id: Types.ObjectId; episodeId: Types.ObjectId; projectId: Types.ObjectId; dramaBeat?: unknown; shotsApproved?: boolean;
   clips: { clipCode: string; videoPrompt: string; durationSec: number; promptVersion: number; stale?: boolean;
-    referenceSlots?: { index: number; name: string }[] }[];
+    referenceSlots?: { index: number; name: string }[]; audioReferenceSlots?: VideoAudioReferenceSlot[] }[];
 };
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 const runMediaTool = promisify(execFile);
@@ -92,6 +92,10 @@ export async function submitRunningHubVideo(sceneId: string, clipCode: string, f
     const ratio = projectRatio ?? videoRatio(promptText) ?? (scene.dramaBeat ? "9:16" : undefined);
     if (typeof ratio !== "string" || !/^[1-9]\d{0,2}:[1-9]\d{0,2}$/.test(ratio)) throw new RunningHubError(422, "พรอมป์ไม่มีสัดส่วนภาพที่ใช้ได้");
     const slots = (clip.referenceSlots ?? []).slice().sort((a, b) => a.index - b.index);
+    if (exceedsPromptImageLimit(promptText, slots.length) ||
+        [...form.keys()].filter(key => key.startsWith("picture-")).length > MAX_REFERENCE_IMAGES) {
+      throw new RunningHubError(422, PROMPT_IMAGE_LIMIT_MESSAGE);
+    }
     if (!isOptimized && !validPictureSlots(promptText, slots)) {
       throw new RunningHubError(422, "กรุณาสร้างพรอมป์ที่มีลำดับ Picture ถูกต้องก่อนส่ง");
     }
@@ -101,9 +105,19 @@ export async function submitRunningHubVideo(sceneId: string, clipCode: string, f
       throw new RunningHubError(422, "ใช้ภาพ PNG, JPG หรือ WebP ขนาดไม่เกิน 10 MB ต่อภาพ");
     }
     // Audio references (optional, max 3)
-    const audioEntries: { charId: string; file: File }[] = []
+    const submittedAudio: { charId: string; file: File }[] = [];
     for (const [key, value] of form.entries()) {
-      if (/^audio-[a-f0-9]{24}$/i.test(key) && isFile(value)) audioEntries.push({ charId: key.slice(6), file: value })
+      if (/^audio-[a-f0-9]{24}$/i.test(key) && isFile(value)) submittedAudio.push({ charId: key.slice(6).toLowerCase(), file: value });
+    }
+    const audioSlots = clip.audioReferenceSlots;
+    let audioEntries = submittedAudio;
+    if (audioSlots !== undefined) {
+      const byCharacter = new Map(submittedAudio.map(entry => [entry.charId, entry]));
+      if (!validAudioReferenceBindings(promptText, audioSlots) || submittedAudio.length !== audioSlots.length ||
+          audioSlots.some(slot => !byCharacter.has(slot.characterId))) {
+        throw new RunningHubError(422, "แนบเสียงอ้างอิงให้ครบตามหมายเลข Audio และผู้พูดที่ระบุในพรอมป์");
+      }
+      audioEntries = audioSlots.map(slot => byCharacter.get(slot.characterId)!);
     }
     if (audioEntries.length > MAX_REFERENCE_AUDIOS) throw new RunningHubError(422, `ส่ง audio อ้างอิงได้สูงสุด ${MAX_REFERENCE_AUDIOS} ไฟล์`);
     if (audioEntries.some(({ file }) => !supportedReferenceAudio(file.name, file.size))) {
@@ -295,6 +309,32 @@ export async function runningHubFootageFile(jobId: string, index: number) {
 }
 
 const refreshing = new Map<string, Promise<ReturnType<typeof publicTask>>>();
+const pendingVideoStatus = ["queued", "running"];
+
+export async function cancelRunningHubVideo(id: string) {
+  if (!isObjectIdOrHexString(id)) throw new RunningHubError(404, "ไม่พบงานวิดีโอ");
+  const task = await GenerationTask.findOne({ _id: id, workflowKey: runningHubVideoKey });
+  if (!task) throw new RunningHubError(404, "ไม่พบงานวิดีโอ");
+  if (!pendingVideoStatus.includes(task.status)) return publicTask(task);
+  return withProjectActivity(String(task.projectId), async () => {
+    const { apiKey } = await readRunningHubSettings();
+    if (!apiKey || digest(apiKey) !== task.params?.credential) throw new RunningHubError(409, "ใช้ API Key เดิมเพื่อยกเลิกงานนี้");
+    if (!task.runninghubTaskId) throw new RunningHubError(409, "RunningHub ยังไม่ส่งเลขงานกลับมา กรุณารอสักครู่");
+    try {
+      await cancelRunningHubTask(apiKey, task.runninghubTaskId);
+    } catch (error) {
+      const latest = await refreshTask(task);
+      if (pendingVideoStatus.includes(latest.status)) throw error;
+      return latest;
+    }
+    const updated = await GenerationTask.findOneAndUpdate({ _id: id, status: { $in: pendingVideoStatus } }, {
+      $set: { status: "cancelled", error: null, finishedAt: new Date() },
+      $unset: { activeKey: "" },
+    }, { new: true });
+    return publicTask(updated ?? await GenerationTask.findById(id) ?? task);
+  });
+}
+
 async function refreshTask(task: StoredTask) {
   try {
     return await withProjectActivity(String(task.projectId), async () => {
@@ -314,15 +354,16 @@ async function refreshTask(task: StoredTask) {
           error = "Workflow ทำงานเสร็จแต่ไม่มีไฟล์วิดีโอ MP4, WebM หรือ MOV";
         }
       } else if (result.status === "failed") error = "RunningHub แจ้งว่างานไม่สำเร็จ ตรวจรายละเอียดจากเลขงาน";
-      const terminal = status === "succeeded" || status === "failed";
-      const saved = await GenerationTask.findByIdAndUpdate(task._id, {
+      const terminal = !pendingVideoStatus.includes(status);
+      const saved = await GenerationTask.findOneAndUpdate({ _id: task._id, status: { $in: pendingVideoStatus } }, {
         $set: { status, error, outputs, ...(terminal && { finishedAt: new Date() }) },
         ...(terminal && { $unset: { activeKey: "" } }),
       }, { new: true });
-      return publicTask(saved ?? task);
+      return publicTask(saved ?? await GenerationTask.findById(task._id) ?? task);
     });
   } catch (error) {
-    return publicTask(task, error instanceof RunningHubError ? error.message : "ยังดึงสถานะวิดีโอไม่ได้ ระบบจะลองตรวจใหม่");
+    return publicTask(await GenerationTask.findById(task._id).catch(() => null) ?? task,
+      error instanceof RunningHubError ? error.message : "ยังดึงสถานะวิดีโอไม่ได้ ระบบจะลองตรวจใหม่");
   }
 }
 
