@@ -71,6 +71,7 @@ export type CreateProjectInput = {
   title: string
   language?: string
   genre?: string
+  styleGuide?: NonNullable<Project['styleGuide']>
   storySource?: NonNullable<Project['storySource']> & { text: string }
 }
 
@@ -284,7 +285,9 @@ export const charactersApi = {
   approve: (id: string) => api.post<Character>(`/characters/${id}/approve`).then(r => r.data),
   delete: (id: string) => api.delete(`/characters/${id}`).then(r => r.data),
   generateOutfitPrompts: (id: string) => postAi<{ updated: number; character: Character }>('AI กำลังเขียนพรอมป์ชุด', `/characters/${id}/generate-outfit-prompts`).then(r => r.data),
-  regenerateAppearance: (id: string) => postAi<Character>('AI กำลังแก้พรอมป์ตัวละคร', `/characters/${id}/regenerate-appearance`).then(r => r.data),
+  regenerateAppearance: (id: string, episodeNumber?: number) => postAi<Character>(
+    'AI กำลังออกแบบชุดให้เข้ากับเรื่อง', `/characters/${id}/regenerate-appearance`, { episodeNumber },
+  ).then(r => r.data),
   resetAppearance: (id: string) => api.post<Character>(`/characters/${id}/reset-appearance`).then(r => r.data),
   regenerateVoicePrompt: (id: string) => postAi<Character>('AI กำลังเขียนพรอมป์เสียง', `/characters/${id}/regenerate-voice-prompt`).then(r => r.data),
   fixUnknown: (id: string) => postAi<Character>('AI กำลังเติมข้อมูลตัวละคร', `/characters/${id}/fix-unknown`).then(r => r.data),
@@ -325,8 +328,8 @@ export const locationsApi = {
 
 // Scenes
 export type SceneInsertInput = {
-  afterSceneId: string
-  beforeSceneId: string
+  afterSceneId?: string
+  beforeSceneId?: string
   title: string
   summary: string
   durationSec: number

@@ -1,11 +1,12 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { isAxiosError } from 'axios'
 import { useState, useRef } from 'react'
 import { EpisodeScopeToggle } from '../../components/EpisodeScopeToggle'
 import { changeAiTab } from '../../lib/aiWork'
 import { charactersApi, elevenLabsApi, locationsApi } from '../../lib/api'
 import { characterReferenceSheet, locationReferenceSheet, propReferenceSheet } from '../../../../src/templates/referenceSheet'
 import type { Character, Location, PropObject } from '../../lib/api'
-import { hasUnattachedImage, ImageResourceSlot, ImageWorkspaceControls, RefStatusBadges } from './ImageResourceControls'
+import { hasUnattachedImage, ImageResourceSlot, ImageWorkspaceControls, RefStatusBadges, RefTabWarnings } from './ImageResourceControls'
 import { MAX_REFERENCE_IMAGES } from '../../../../src/utils/videoClipInputs'
 import { characterImageKey, locationImageKey, outfitImageKeys, propImageKey } from './useImageResources'
 import { characterReferenceKeys } from '../../../../src/utils/imageReferenceKeys'
@@ -80,7 +81,7 @@ function CharCard({ char, currentEp, onRefresh, resources }: {
   })
 
   const regenAppearance = useMutation({
-    mutationFn: () => charactersApi.regenerateAppearance(char._id),
+    mutationFn: () => charactersApi.regenerateAppearance(char._id, currentEp || undefined),
     onSuccess: onRefresh,
   })
 
@@ -133,13 +134,19 @@ function CharCard({ char, currentEp, onRefresh, resources }: {
           <button
             onClick={() => regenAppearance.mutate()}
             disabled={regenAppearance.isPending}
-            title="Regenerate appearanceBlock + characterSheetPrompt ใหม่ โดยใส่ context ตัวละครอื่นเพื่อให้แตกต่างกัน"
+            title="ออกแบบชุดหลักใหม่ให้เข้ากับเรื่องและแตกต่างจากชุดที่มี"
             className="text-xs px-2 py-1 bg-amber-500 text-white rounded hover:bg-amber-600 disabled:opacity-40 flex items-center gap-1"
           >
             {regenAppearance.isPending ? <><SpinIcon /> generating…</> : '🔄 Regen Appearance'}
           </button>
         </div>
       </div>
+      {regenAppearance.isError && (
+        <p role="alert" className="px-4 py-2 text-xs text-red-700">
+          {isAxiosError<{ error?: string }>(regenAppearance.error) && regenAppearance.error.response?.data?.error
+            || 'สร้างชุดใหม่ไม่สำเร็จ กรุณาลองอีกครั้ง'}
+        </p>
+      )}
       {open && (
         <div className="px-4 pb-4 space-y-4 border-t bg-white pt-3">
 
@@ -459,16 +466,17 @@ export function ImagePromptsStep({ projectId, currentEp, resources }: Props) {
 
       <div className="flex flex-wrap gap-2 border-b">
         {([
-          { key: 'chars', label: `ตัวละคร (${chars.length})` },
-          { key: 'locs', label: `สถานที่ (${locs.length})` },
-          { key: 'props', label: `สิ่งของ (${props.length})` },
-          { key: 'extras', label: `ภาพอ้างอิงอื่น ๆ (${extras.length})` },
-          { key: 'audio', label: `Audio Ref (${chars.length})` },
+          { key: 'chars', label: `ตัวละคร (${chars.length})`, slots: chars.flatMap(characterReferenceKeys) },
+          { key: 'locs', label: `สถานที่ (${locs.length})`, slots: locs.map(loc => locationImageKey(loc._id)) },
+          { key: 'props', label: `สิ่งของ (${props.length})`, slots: props.map(prop => propImageKey(prop._id)) },
+          { key: 'extras', label: `ภาพอ้างอิงอื่น ๆ (${extras.length})`, slots: undefined },
+          { key: 'audio', label: `Audio Ref (${chars.length})`, slots: undefined },
         ] as const).map(t => (
           <button key={t.key} onClick={() => { if (tab !== t.key) changeAiTab(() => setTab(t.key)) }}
-            className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors
+            className={`inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors
               ${tab === t.key ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
             {t.label}
+            {t.slots && <RefTabWarnings slotKeys={t.slots} resources={resources} />}
           </button>
         ))}
       </div>

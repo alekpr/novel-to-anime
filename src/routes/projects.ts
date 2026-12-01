@@ -10,6 +10,7 @@ import { prepareProjectEpisodes, ProjectStoryError } from "../services/projectSt
 import { checkAiCancellation } from "../llm/aiWork.js";
 import { episodeParagraphs } from "../utils/storyParagraphs.js";
 import { episodeProductionProgress, episodeProductionStatus } from "../utils/episodeProduction.js";
+import { NEW_PROJECT_STYLE_GUIDE } from "../utils/projectStyle.js";
 
 const ProjectTitle = z.string().trim().min(1, "กรุณากรอกชื่อโปรเจกต์");
 
@@ -17,6 +18,12 @@ const CreateProjectBody = z.object({
   title: ProjectTitle,
   language: z.string().default("th"),
   genre: z.string().trim().optional(),
+  styleGuide: z.object({
+    artStyle: z.string(),
+    aspectRatio: z.string(),
+    promptPrefix: z.string(),
+    negativePrompt: z.string(),
+  }).partial().optional(),
   storySource: z.object({
     mode: z.enum(["story", "outline"]),
     text: z.string().trim().min(1, "กรุณากรอกเนื้อเรื่องหรือโครงเรื่อง"),
@@ -51,14 +58,15 @@ export async function projectRoutes(app: FastifyInstance) {
 
     const { title, language, storySource } = parsed.data;
     const genre = parsed.data.genre || undefined;
+    const styleGuide = { ...NEW_PROJECT_STYLE_GUIDE, ...parsed.data.styleGuide };
     if (!storySource) {
-      const project = await Project.create({ title, language, genre });
+      const project = await Project.create({ title, language, genre, styleGuide });
       return reply.code(201).send(project);
     }
 
     try {
       const { drafts, genre: storyGenre } = await prepareProjectEpisodes(title, language, storySource, genre);
-      const project = new Project({ title, language, storySource, genre: storyGenre });
+      const project = new Project({ title, language, storySource, genre: storyGenre, styleGuide });
       await project.validate();
       checkAiCancellation();
 

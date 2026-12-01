@@ -475,7 +475,7 @@ describe("short-drama planning", () => {
     const all = [firstSaved, failing, last];
     db.batchScenes.mockReturnValue({ lean: async () => all });
     db.characters.mockReturnValue({ lean: async () => characters });
-    const savedShots = [{ sceneId: "saved", order: 1, durationSec: 10 }];
+    const savedShots = [{ sceneId: "saved", order: 1, durationSec: 10, dialogue: [{ lineTh: question }, { lineTh: reply }] }];
     db.batchShots.mockReturnValue({ sort: () => ({ select: () => ({ lean: async () => savedShots }) }) });
     const output = { shots: [spokenShot(1, 4.6, "พ่อ", question), spokenShot(2, 5.4, "นนท์", reply)] };
     db.llm.mockImplementation(async ({ user, schema }) => {
@@ -491,13 +491,44 @@ describe("short-drama planning", () => {
     expect(db.updateJob).toHaveBeenLastCalledWith("job-1", expect.objectContaining({ "tokens.in": 15, "tokens.out": 7 }));
 
     Object.assign(last, { shotCount: 2, totalDurationSec: 10 });
-    savedShots.push({ sceneId: "last", order: 1, durationSec: 4.6 }, { sceneId: "last", order: 2, durationSec: 5.4 });
+    savedShots.push({ sceneId: "last", order: 1, durationSec: 4.6, dialogue: [{ lineTh: question }] },
+      { sceneId: "last", order: 2, durationSec: 5.4, dialogue: [{ lineTh: reply }] });
     returnPlan(output);
     db.saveShot.mockClear();
     await runShotList("project", "episode", "job-2");
     expect(db.llm).toHaveBeenCalledTimes(3);
     expect(db.saveShot.mock.calls.map(call => call[1].$set.sceneId)).toEqual(["failing", "failing"]);
     expect(db.updateJob).toHaveBeenLastCalledWith("job-2", expect.objectContaining({ status: "succeeded", progress: 1 }));
+  });
+
+  it("recovers plain-script dialogue from a previously generated silent clip without reopening deliberate edits", async () => {
+    const script = { ...episode, paragraphs: episode.paragraphs.map(paragraph =>
+      paragraph.idx === 13 ? { ...paragraph, text: `พ่อ: “${question}”` }
+        : paragraph.idx === 14 ? { ...paragraph, text: `นนท์: “${reply}”` } : paragraph) };
+    const beat = { ...scene.dramaBeat, timingOnly: true, dialogueBudgetSec: 0 };
+    const missed = { ...scene, _id: "missed", dramaBeat: beat, shotCount: 1, totalDurationSec: 10 };
+    const edited = { ...missed, _id: "edited", order: 2, sceneCode: "EP01-S02", dramaBeat: { ...beat, dialogueFromShots: true } };
+    db.episode.mockReturnValue({ lean: async () => script });
+    db.batchScenes.mockReturnValue({ lean: async () => [missed, edited] });
+    db.characters.mockReturnValue({ lean: async () => characters });
+    db.batchShots.mockReturnValue({ sort: () => ({ select: () => ({ lean: async () => [missed, edited].map(clip => ({
+      sceneId: clip._id, order: 1, durationSec: 10, dialogue: [],
+    })) }) }) });
+    const shots = [spokenShot(1, 4.6, "พ่อ", question), spokenShot(2, 5.4, "นนท์", reply)].map(shot => ({
+      ...shot, narrativePurpose: "เผยความกดดัน", cameraMovement: "กล้องนิ่งจับสีหน้า",
+    }));
+    db.llm.mockImplementation(async ({ user, schema }) => {
+      expect(user).toContain(`[13, original] พ่อ: ${question}`);
+      expect(user).toContain(`[14, original] นนท์: ${reply}`);
+      return { data: schema.parse({ shots }), tokens: { in: 3, out: 2 } };
+    });
+
+    await runShotList("project", "episode", "job");
+    expect(db.llm).toHaveBeenCalledTimes(1);
+    expect(db.saveShot.mock.calls.map(call => call[1].$set.sceneId)).toEqual(["missed", "missed"]);
+    expect(db.updateFinalScene).toHaveBeenCalledWith("missed", expect.objectContaining({
+      "dramaBeat.dialogueBudgetSec": expect.any(Number),
+    }));
   });
 
   it("regenerates complete clips as well as missing clips while preserving existing shot dialogue", async () => {

@@ -15,7 +15,7 @@ export type ImageWorkspace = {
 }
 
 export type ImageResource = { name: string } & (
-  { status: 'ready'; file: File; refUpdated: boolean } | { status: 'missing' | 'permission' | 'unavailable' }
+  { status: 'ready'; file: File; revision: string; refUpdated: boolean } | { status: 'missing' | 'permission' | 'unavailable' }
 )
 
 export type ImageWorkspaceStatus = {
@@ -133,8 +133,9 @@ export async function inspectImageWorkspace(projectId: string, keys: readonly st
       return (async (): Promise<[string, ImageResource]> => {
         try {
           const file = await handle.getFile()
-          return [key, { status: 'ready', name: handle.name, file,
-            refUpdated: workspace.updatedReferences?.[key] === referenceStamp(workspace, key, file) }]
+          const revision = referenceStamp(workspace, key, file)
+          return [key, { status: 'ready', name: handle.name, file, revision,
+            refUpdated: workspace.updatedReferences?.[key] === revision }]
         } catch (error) {
           return [key, { status: accessStatus(error), name: handle.name }]
         }

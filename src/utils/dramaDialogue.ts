@@ -39,7 +39,9 @@ export function hasSpecificActingCue(text: string) {
 const spokenWords = new Intl.Segmenter("th", { granularity: "word" });
 const endingLabels = new Set(["จบตอน", "end of episode"]);
 const scriptDirectionLabels = new Set([
-  "สถานที่", "เวลา", "อารมณ์", "location", "time", "time of day", "mood", ...endingLabels,
+  "สถานที่", "เวลา", "อารมณ์", "ภาพ", "ภาพเชื่อม", "ภาพเชื่อมสั้น ๆ", "การกระทำ", "คำกำกับ", "เสียง", "เสียงประกอบ",
+  "หมายเหตุ", "ข้อความบนจอ", "หัวข้อ", "ชื่อฉาก", "ชื่อตอน", "location", "time", "time of day", "mood", "action", "direction",
+  "sound", "sfx", "note", "title", "on-screen text", ...endingLabels,
 ]);
 
 function normalizeScriptLabel(label: string) {
@@ -70,17 +72,82 @@ export function dramaSpeechSeconds(lines: readonly { lineTh?: unknown }[]): numb
   }, 0);
 }
 
-export function scriptedDramaDialogue(paragraphs: readonly { idx?: number | null; text?: string | null }[]) {
-  return paragraphs.flatMap(({ idx, text }) => typeof idx === "number" && typeof text === "string"
-    ? Array.from(text.matchAll(/^[ \t]*\*\*([^*:\r\n]+):\*\*[ \t]*(.+)$/gmu), ([, speaker, lineTh]) =>
-      ({ idx, speaker: speaker.trim(), lineTh: lineTh.trim() }))
-    : []).filter(({ speaker, lineTh }) => {
-    const label = normalizeScriptLabel(speaker);
-    return label.length > 0 && !scriptDirectionLabels.has(label) && isSpokenLine(lineTh);
-  });
+type CastName = string | { name: string; aliases?: readonly string[] };
+type ScriptParagraph = { idx?: number | null; text?: string | null };
+const taggedDialogue = /^\s*(?:\*\*([^*:\r\n：]+?)(?:[:：]\*\*|\*\*\s*[:：])|([\p{L}][^*:\r\n：]{0,48}?)\s*[:：]|([\p{L}][^*:\r\n：]{0,48}?)\s+[—–-])\s*(.*)$/u;
+const quoteAtStart = /^(?:“([^”]*)”|"([^"]*)"|「([^」]*)」)\s*(.*)$/u;
+const speechVerb = "(?:พูด(?:ว่า)?|บอก(?:ว่า)?|ถาม(?:ว่า)?|ตอบ(?:ว่า)?|กระซิบ(?:ว่า)?|ตะโกน(?:ว่า)?|พึมพำ(?:กับตัวเอง|ว่า)?|says?|asks?|replies|whispers)";
+const speechLead = new RegExp(`^(.{1,48}?)\\s*${speechVerb}\\s*[:：]?\\s*(.*)$`, "iu");
+const speechTail = new RegExp(`^[,，]?[ \\t]*(.{1,48}?)\\s*${speechVerb}[.!。]?$`, "iu");
+
+function readQuote(text: string) {
+  const match = text.match(quoteAtStart);
+  if (match) return { lineTh: (match[1] ?? match[2] ?? match[3]).trim(), tail: match[4].trim() };
 }
 
-type CastName = string | { name: string; aliases?: readonly string[] };
+export function readScriptDialogue(paragraphs: readonly ScriptParagraph[], cast: readonly CastName[] = []) {
+  const lines = paragraphs.flatMap(({ idx, text }) => typeof idx === "number" && typeof text === "string"
+    ? text.split(/\r?\n/u).map(raw => ({ idx, raw, text: raw.trim() })) : []);
+  const turns: { idx: number; speaker: string; lineTh: string }[] = [];
+  const narrativeByParagraph = new Map<number, string[]>();
+  const known = (label: string) => !!resolveCastName(resolveScriptedSpeaker(label, cast).speaker, cast);
+  const labels = (label: string) => scriptDirectionLabels.has(normalizeScriptLabel(label));
+  function dialogue(idx: number, speaker: string, lineTh: string) {
+    if (isSpokenLine(lineTh)) turns.push({ idx, speaker, lineTh });
+  }
+  let cue: { speaker: string; idx: number; allowsUnquoted: boolean; raw: string } | undefined;
+  function addNarration(idx: number, raw: string) {
+    const remaining = narrativeByParagraph.get(idx) ?? [];
+    remaining.push(raw);
+    narrativeByParagraph.set(idx, remaining);
+  }
+
+  for (const { idx, raw, text } of lines) {
+    if (!text) continue;
+    const tagged = text.match(taggedDialogue);
+    const label = (tagged?.[1] ?? tagged?.[2] ?? tagged?.[3])?.trim();
+    const body = tagged?.[4]?.trim() ?? "";
+    const taggedQuote = readQuote(body);
+    const attributed = text.match(speechLead);
+    const attribution = attributed?.[1].trim();
+    const knownAttribution = attribution && known(attribution);
+    const attributedQuote = attributed && readQuote(attributed[2]);
+    const quoted = readQuote(text);
+    const trailingSpeaker = quoted?.tail.match(speechTail)?.[1].trim();
+    const isolated = text.replace(/^\*\*|\*\*$/gu, "").trim();
+    const explicit = label && !labels(label) && (tagged?.[1] || known(label) || (tagged?.[2] && taggedQuote));
+    const followsCue = cue && idx <= cue.idx + 1 && !tagged && !text.startsWith("#") &&
+      !known(isolated) && !knownAttribution && (quoted || (cue.allowsUnquoted && !/^[([（\[]/u.test(text)));
+
+    if (cue && !followsCue) addNarration(cue.idx, cue.raw);
+    const precedingCue = cue;
+    cue = undefined;
+    if (attribution && attributedQuote && knownAttribution) {
+      dialogue(idx, attribution, attributedQuote.lineTh);
+      if (attributedQuote.tail) addNarration(idx, attributedQuote.tail);
+    } else if (explicit && body) {
+      dialogue(idx, label, taggedQuote?.lineTh ?? body);
+      if (taggedQuote?.tail) addNarration(idx, taggedQuote.tail);
+    } else if (quoted && trailingSpeaker && known(trailingSpeaker)) {
+      dialogue(idx, trailingSpeaker, quoted.lineTh);
+    } else if (followsCue && precedingCue) {
+      dialogue(idx, precedingCue.speaker, quoted?.lineTh ?? text);
+      if (quoted?.tail) addNarration(idx, quoted.tail);
+    } else if (explicit && !body) {
+      cue = { speaker: label, idx, allowsUnquoted: true, raw };
+    } else if (attribution && attributed && !attributed[2].trim() && knownAttribution) {
+      cue = { speaker: attribution, idx, allowsUnquoted: false, raw };
+    } else if (known(isolated)) {
+      cue = { speaker: isolated, idx, allowsUnquoted: text.startsWith("**") || /^[A-Z][A-Z .'-]+$/.test(text), raw };
+    } else addNarration(idx, raw);
+  }
+  if (cue) addNarration(cue.idx, cue.raw);
+  return { turns, narrativeByParagraph };
+}
+
+export function scriptedDramaDialogue(paragraphs: readonly ScriptParagraph[], cast: readonly CastName[] = []) {
+  return readScriptDialogue(paragraphs, cast).turns;
+}
 
 export function resolveCastName(label: string, approvedCast: readonly CastName[]) {
   const cast = approvedCast.map(entry => typeof entry === "string" ? { name: entry } : entry);
@@ -97,13 +164,15 @@ export function resolveCastName(label: string, approvedCast: readonly CastName[]
   return related.length === 1 ? related[0].name : undefined;
 }
 
-export function resolveScriptedSpeaker(label: string, approvedCast: readonly CastName[]) {
-  const annotated = label.match(/^(.+?)\s*[（(]\s*(ในสาย|ทางโทรศัพท์|ผ่านโทรศัพท์|นอกเฟรม|นอกจอ|offscreen|over the phone)\s*[）)]$/iu);
-  const name = (annotated?.[1] ?? label).trim();
-  const speaker = resolveCastName(name, approvedCast) ?? name;
-  if (!annotated) return { speaker };
-  const audioSource: OffscreenAudioSource = /นอกเฟรม|นอกจอ|offscreen/iu.test(annotated[2]) ? "offscreen" : "phone";
-  return { speaker, audioSource };
+export function resolveScriptedSpeaker(label: string, approvedCast: readonly CastName[]): { speaker: string; audioSource?: OffscreenAudioSource } {
+  const annotated = label.match(/^(.+?)\s*[（(]\s*([^()（）]+?)\s*[）)]$/u);
+  const audio = annotated?.[2] ?? "";
+  const phone = /^(?:ในสาย|ทางโทรศัพท์|ผ่านโทรศัพท์|over the phone|on the phone)$/iu.test(audio);
+  const offscreen = /^(?:นอกเฟรม|นอกจอ|(?:จาก)?นอกห้อง.*|off[ -]?screen|o\.?s\.?|v\.?o\.?|voice[ -]over)$/iu.test(audio);
+  const rawName = annotated?.[1].trim() ?? label.trim();
+  const knownName = resolveCastName(rawName, approvedCast);
+  const speaker = knownName ?? (phone || offscreen ? rawName : label.trim());
+  return { speaker, ...(phone ? { audioSource: "phone" as const } : offscreen ? { audioSource: "offscreen" as const } : {}) };
 }
 
 export function isImmediateScriptedReply(

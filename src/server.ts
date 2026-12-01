@@ -35,12 +35,21 @@ const ALLOWED_ORIGINS = [
 
 export async function buildApp() {
   const apiRequests = new WeakSet<object>();
+  const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../web/dist");
+  const servesWeb = fs.existsSync(webDist);
   const app = Fastify({
     logger: { transport: { target: "pino-pretty" } },
     rewriteUrl: req => {
       const url = req.url ?? "/";
-      if (url.startsWith("/api/")) apiRequests.add(req);
-      return url.replace(/^\/api(?=\/)/, "");
+      if (url.startsWith("/api/")) {
+        apiRequests.add(req);
+        return url.slice("/api".length);
+      }
+      // The browser page and the legacy API handler both use /settings internally.
+      if (servesWeb && (req.method === "GET" || req.method === "HEAD") && /^\/settings\/?(?:\?|$)/.test(url)) {
+        return "/index.html";
+      }
+      return url;
     },
   });
 
@@ -83,9 +92,7 @@ export async function buildApp() {
   });
 
   // เสิร์ฟ web build (web/dist) ถ้ามี
-  const __dirname = path.dirname(fileURLToPath(import.meta.url));
-  const webDist = path.resolve(__dirname, "../web/dist");
-  if (fs.existsSync(webDist)) {
+  if (servesWeb) {
     app.register(import("@fastify/static").then(m => m.default), {
       root: webDist,
       prefix: "/",

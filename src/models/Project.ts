@@ -1,5 +1,6 @@
 import { Schema, model, Types } from "mongoose";
 import { DRAMA_EP_SECONDS } from "../utils/shortDrama.js";
+import { LEGACY_PROJECT_STYLE_GUIDE } from "../utils/projectStyle.js";
 
 const factionSchema = new Schema({
   name: { type: String, required: true },
@@ -10,11 +11,11 @@ const factionSchema = new Schema({
 }, { _id: false });
 
 const styleGuideSchema = new Schema({
-  artStyle: { type: String, default: "anime cel-shaded" },
-  aspectRatio: { type: String, default: "16:9" },
+  artStyle: { type: String, default: LEGACY_PROJECT_STYLE_GUIDE.artStyle },
+  aspectRatio: { type: String, default: LEGACY_PROJECT_STYLE_GUIDE.aspectRatio },
   targetVideoModel: { type: String, default: "minimax-h3" },
-  promptPrefix: { type: String, default: "DY" },
-  negativePrompt: { type: String, default: "" },
+  promptPrefix: { type: String, default: LEGACY_PROJECT_STYLE_GUIDE.promptPrefix },
+  negativePrompt: { type: String, default: LEGACY_PROJECT_STYLE_GUIDE.negativePrompt },
 }, { _id: false });
 
 const videoModelSchema = new Schema({

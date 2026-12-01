@@ -6,7 +6,7 @@ type DirectionSheetShot = Pick<Shot, 'action' | 'narrativePurpose' | 'shotType' 
   'cameraSetup' | 'cameraMovement' | 'cameraMovementType' | 'portraitFraming' | 'direction' | 'emotion' | 'sfx'>
 
 export function ShotDirectionSheet({ shot, section }: { shot: DirectionSheetShot; section: 'picture' | 'soundAndEdit' }) {
-  const rows: [string, string | undefined][] = section === 'picture' ? [
+  const rows: [label: string, value: string | undefined, emphasized?: boolean][] = section === 'picture' ? [
     ['จุดประสงค์ของช็อต', shot.narrativePurpose],
     ['ขนาดภาพ', shot.cameraSetup ? cameraSetupLabel(shot.cameraSetup) : shot.shotType],
     ['มุมกล้อง', shot.camera || (shot.cameraAngle && DRAMA_CAMERA_LABELS[shot.cameraAngle])],
@@ -22,7 +22,7 @@ export function ShotDirectionSheet({ shot, section }: { shot: DirectionSheetShot
       .filter(name => !shot.portraitFraming?.placement?.includes(name)).join(' · ')],
     ['ตำแหน่งและทิศทาง', shot.direction?.blocking],
     ['การเคลื่อนไหวที่รับต่อ', shot.direction?.carryIn],
-    ['การแสดงทั้งช็อต', shot.direction?.performance || (!shot.direction ? shot.action : undefined)],
+    ['การแสดงทั้งช็อต', shot.direction?.performance || (!shot.direction ? shot.action : undefined), true],
     ['อารมณ์ช็อต', shot.emotion],
   ] : [
     ['การออกแบบเสียง', shot.sfx],
@@ -34,8 +34,9 @@ export function ShotDirectionSheet({ shot, section }: { shot: DirectionSheetShot
   if (!populated.length) return null
   return (
     <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 whitespace-pre-wrap text-xs text-gray-600">
-      {populated.map(([label, value]) => <div key={label} className="contents">
-        <dt className="font-medium">{label}</dt><dd>{value}</dd>
+      {populated.map(([label, value, emphasized]) => <div key={label} className="contents">
+        <dt className={emphasized ? 'font-semibold text-amber-900' : 'font-medium'}>{label}</dt>
+        <dd className={emphasized ? 'font-medium text-amber-900' : undefined}>{value}</dd>
       </div>)}
     </dl>
   )

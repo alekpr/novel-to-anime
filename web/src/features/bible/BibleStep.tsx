@@ -524,7 +524,7 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
     onSuccess: () => refreshBible('characters'),
   })
   const regenerateChar = useMutation({
-    mutationFn: (id: string) => charactersApi.regenerateAppearance(id),
+    mutationFn: (id: string) => charactersApi.regenerateAppearance(id, currentEp || undefined),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['characters', projectId] }),
   })
   const resetChar = useMutation({

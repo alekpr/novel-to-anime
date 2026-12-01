@@ -9,6 +9,7 @@ import { inspectImageWorkspace } from '../images/imageResourceStore'
 import type { EpisodeImageResources } from '../images/useImageResources'
 import { readySceneReference, sceneReferenceCatalog, toggleSceneReference } from './sceneReferenceSelection'
 import { ShotDirectionSheet } from './ShotDirectionSheet'
+import { SceneReferenceThumbnail } from './SceneReferenceThumbnail'
 
 async function referenceSheet(projectId: string, choices: { resourceKey: string; name: string }[]) {
   if (!choices.length) return
@@ -152,20 +153,23 @@ export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mut
                       const sharedWardrobe = character?.singleImageReference && lockedWardrobe.has(character._id)
                       const replacingOutfit = outfitKeys.some(key => checked.includes(key))
                       return (
-                        <label key={choice.resourceKey} className={`flex min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-sm ${selected ? 'bg-gray-50' : ''}`}>
-                          <input type="checkbox" className="mt-1" checked={selected}
-                            disabled={!selected && (!ready || (checked.length >= MAX_REFERENCE_IMAGES && !replacingOutfit))}
-                            onChange={event => {
-                              const next = event.target.checked
-                              onReferencesChanged(toggleSceneReference(overrides, outfitKeys, choice.resourceKey, next))
-                            }} />
-                          <span className="min-w-0">
-                            <span className="break-words">{choice.name}</span>
-                            {sharedWardrobe && <small className="ml-1 text-gray-500">ใช้ภาพหลักร่วมกับชุดที่บันทึกในซีน</small>}
-                            <small className="block text-gray-500">{choice.episodes.length ? choice.episodes.map(episodeLabel).join(' · ') : 'ใช้ได้ทั้งโปรเจกต์'}</small>
-                            <small className="block truncate text-gray-500" title={ready ? ref.file.name : undefined}>{ready ? ref.file.name : 'ตรวจหรืออัปเดต Ref ในขั้น 2 หรือ 5'}</small>
-                          </span>
-                        </label>
+                        <div key={choice.resourceKey} className={`flex min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-sm ${selected ? 'bg-gray-50' : ''}`}>
+                          <label className="contents">
+                            <input type="checkbox" className="mt-1" checked={selected}
+                              disabled={!selected && (!ready || (checked.length >= MAX_REFERENCE_IMAGES && !replacingOutfit))}
+                              onChange={event => {
+                                const next = event.target.checked
+                                onReferencesChanged(toggleSceneReference(overrides, outfitKeys, choice.resourceKey, next))
+                              }} />
+                            <span className="order-2 min-w-0">
+                              <span className="break-words">{choice.name}</span>
+                              {sharedWardrobe && <small className="ml-1 text-gray-500">ใช้ภาพหลักร่วมกับชุดที่บันทึกในซีน</small>}
+                              <small className="block text-gray-500">{choice.episodes.length ? choice.episodes.map(episodeLabel).join(' · ') : 'ใช้ได้ทั้งโปรเจกต์'}</small>
+                              <small className="block truncate text-gray-500" title={ready ? ref.file.name : undefined}>{ready ? ref.file.name : 'ตรวจหรืออัปเดต Ref ในขั้น 2 หรือ 5'}</small>
+                            </span>
+                          </label>
+                          <SceneReferenceThumbnail name={choice.name} reference={ref?.status === 'ready' ? ref : undefined} />
+                        </div>
                       )
                     })}
                   </div>

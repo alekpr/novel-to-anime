@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { isAxiosError } from 'axios'
 import { useEffect, useRef, useState } from 'react'
 import {
   DRAMA_EP_SECONDS, DRAMA_MAX_CLIP_SECONDS, DRAMA_MIN_CLIP_SECONDS, DRAMA_REPLAN_MESSAGE,
@@ -11,7 +12,7 @@ import { useJobProgress } from '../../hooks/useJobProgress'
 import { episodesApi, scenesApi } from '../../lib/api'
 import type { Scene, SceneInsertInput } from '../../lib/api'
 import { runningHubCountsKey } from '../video/runningHubApi'
-import { InsertSceneForm } from './InsertSceneForm'
+import { InsertSceneForm, type SceneInsertPosition } from './InsertSceneForm'
 
 interface Props {
   projectId: string
@@ -163,6 +164,9 @@ export function ScenesStep({ projectId, episodeId, savedTargetDurationSec, onSel
     },
     onError: () => qc.invalidateQueries({ queryKey: ['scenes', episodeId] }),
   })
+  const insertError = isAxiosError<{ error?: string }>(insertScene.error)
+    ? insertScene.error.response?.data?.error ?? insertScene.error.message
+    : insertScene.error?.message
 
   const runS2 = useMutation({
     mutationFn: (targetDurationSec: number) => episodesApi.runStage(episodeId, 'S2', { targetDurationSec }),
@@ -186,7 +190,12 @@ export function ScenesStep({ projectId, episodeId, savedTargetDurationSec, onSel
   const usesStoryTiming = scenes.length > 0 && scenes.every(scene => scene.dramaBeat)
   const isAnalyzing = runS2.isPending || streamJob?.status === 'queued' || streamJob?.status === 'running'
   const needsReplan = hasInvalidDramaScenes(scenes)
-  const canInsert = scenes.some((scene, index) => scene.dramaBeat && scenes[index + 1]?.dramaBeat)
+  const insertPositions = Array.from({ length: scenes.length + 1 }, (_, index): SceneInsertPosition | undefined => {
+    const after = scenes[index - 1]
+    const before = scenes[index]
+    if (!(after || before) || (after && !after.dramaBeat) || (before && !before.dramaBeat)) return
+    return { after, before, key: `${after?._id ?? 'start'}:${before?._id ?? 'end'}` }
+  }).filter(position => position !== undefined)
 
   return (
     <div className="flex h-full min-h-0">
@@ -246,7 +255,7 @@ export function ScenesStep({ projectId, episodeId, savedTargetDurationSec, onSel
             </button>
           </form>
         </div>
-        {canInsert && (
+        {insertPositions.length > 0 && (
           <button type="button" disabled={isAnalyzing || insertScene.isPending || deleteScene.isPending} aria-expanded={showInsert}
             onClick={() => { insertScene.reset(); setShowInsert(open => !open) }}
             className="rounded border border-blue-600 px-3 py-2 text-sm font-medium text-blue-700 disabled:opacity-50">
@@ -254,8 +263,8 @@ export function ScenesStep({ projectId, episodeId, savedTargetDurationSec, onSel
           </button>
         )}
         {showInsert && (
-          <InsertSceneForm projectId={projectId} scenes={scenes} busy={insertScene.isPending}
-            error={insertScene.error?.message} onSave={input => insertScene.mutate(input)} onClose={() => setShowInsert(false)} />
+          <InsertSceneForm projectId={projectId} positions={insertPositions} busy={insertScene.isPending}
+            error={insertError} onSave={input => insertScene.mutate(input)} onClose={() => setShowInsert(false)} />
         )}
         {insertScene.isSuccess && !showInsert && (
           <p role="status" className="text-sm text-green-700">แทรก {insertScene.data.sceneCode} แล้ว เปิดซีนเพื่อสร้างช็อตในขั้น 4 ได้</p>

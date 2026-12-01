@@ -19,8 +19,8 @@ import { sceneOutfit, wardrobeReferenceCharacterId, type SceneWardrobe } from ".
 const objectId = z.string().refine(isObjectIdOrHexString).transform(id => id.toLowerCase());
 type ScenePosition = { _id: Types.ObjectId; order: number; sceneCode: string; dramaBeat?: unknown };
 const InsertSceneInput = z.object({
-  afterSceneId: objectId,
-  beforeSceneId: objectId,
+  afterSceneId: objectId.optional(),
+  beforeSceneId: objectId.optional(),
   title: z.string().trim().min(1).max(150),
   summary: z.string().trim().min(1).max(2400),
   durationSec: z.number().refine(isDramaClipDuration),
@@ -28,7 +28,7 @@ const InsertSceneInput = z.object({
   locationId: objectId.optional(),
   characterIds: z.array(objectId).max(30),
   dialogue: z.array(z.object({ speakerId: objectId, lineTh: z.string().trim().max(500).refine(isSpokenLine) })).max(20),
-});
+}).refine(input => !!(input.afterSceneId || input.beforeSceneId));
 const WardrobeInput = z.object({
   wardrobe: z.array(z.object({ characterId: objectId, outfitKey: z.string().min(1).max(1000).nullable() })).min(1).max(30),
 });
@@ -56,15 +56,19 @@ export async function sceneRoutes(app: FastifyInstance) {
           return reply.code(409).send({ error: "กำลังแบ่งคลิปของตอนนี้ กรุณารอให้เสร็จก่อนแทรกซีน" });
         }
         const scenes = await Scene.find({ episodeId }).sort({ order: 1 }).select("order sceneCode dramaBeat").lean<ScenePosition[]>();
-        const previousIndex = scenes.findIndex(scene => String(scene._id) === input.afterSceneId);
+        const previousIndex = input.afterSceneId ? scenes.findIndex(scene => String(scene._id) === input.afterSceneId) : -1;
         const previous = scenes[previousIndex];
         const next = scenes[previousIndex + 1];
-        if (!previous?.dramaBeat || !next?.dramaBeat || String(next._id) !== input.beforeSceneId) {
-          return reply.code(409).send({ error: "ซีนที่เลือกไม่ได้อยู่ติดกันแล้ว กรุณาเลือกตำแหน่งใหม่" });
+        const anchor = previous ?? next;
+        if ((input.afterSceneId && previousIndex < 0) ||
+            (next ? String(next._id) : undefined) !== input.beforeSceneId ||
+            !anchor?.dramaBeat || (next && !next.dramaBeat)) {
+          return reply.code(409).send({ error: "ตำแหน่งซีนเปลี่ยนแล้ว กรุณาเลือกตำแหน่งใหม่" });
         }
-        const order = previous.order + (next.order - previous.order) / 2;
-        if (!(previous.order < order && order < next.order)) {
-          return reply.code(409).send({ error: "ไม่สามารถแทรกซีนเพิ่มที่ตำแหน่งนี้ได้ กรุณาเลือกช่องระหว่างซีนอื่น" });
+        const order = previous && next ? previous.order + (next.order - previous.order) / 2
+          : previous ? previous.order + 1 : anchor.order - 1;
+        if (!Number.isFinite(order) || (previous && order <= previous.order) || (next && order >= next.order)) {
+          return reply.code(409).send({ error: "ไม่สามารถแทรกซีนเพิ่มที่ตำแหน่งนี้ได้ กรุณาเลือกตำแหน่งอื่น" });
         }
         const projectId = episode.projectId;
         const ids = [...new Set(input.characterIds)];
@@ -82,7 +86,7 @@ export async function sceneRoutes(app: FastifyInstance) {
           return reply.code(422).send({ error: `บทพูดใช้ประมาณ ${dialogueBudgetSec} วินาที กรุณาย่อบทหรือเพิ่มเวลาซีน` });
         }
         // Keep every previous scene code stable because shots, prompts and footage use it.
-        const stem = previous.sceneCode.replace(/-I\d+$/u, "");
+        const stem = anchor.sceneCode.replace(/-I\d+$/u, "");
         const usedCodes = new Set(scenes.map(scene => scene.sceneCode));
         let suffix = 1;
         while (usedCodes.has(`${stem}-I${String(suffix).padStart(2, "0")}`)) suffix++;

@@ -3,11 +3,14 @@ import { useState } from 'react'
 import { outfitImageKeys } from '../../../../src/utils/imageReferenceKeys'
 import { sceneOutfit, sceneVisualCastIds, wardrobeReferenceCharacterId, type SceneWardrobe } from '../../../../src/utils/sceneWardrobe'
 import { scenesApi, type Character, type Scene, type Shot } from '../../lib/api'
+import type { EpisodeImageResources } from '../images/useImageResources'
+import { SceneReferenceThumbnail } from './SceneReferenceThumbnail'
 
-export function SceneWardrobePicker({ scene, shots, characters, referenceKeys, referenceWardrobe, mutationKey, disabled, onSaved }: {
+export function SceneWardrobePicker({ scene, shots, characters, references, referenceKeys, referenceWardrobe, mutationKey, disabled, onSaved }: {
   scene: Scene
   shots: Shot[]
   characters: Character[]
+  references: EpisodeImageResources['references']
   referenceKeys: readonly string[]
   referenceWardrobe?: readonly SceneWardrobe[]
   mutationKey: string[]
@@ -35,30 +38,38 @@ export function SceneWardrobePicker({ scene, shots, characters, referenceKeys, r
       event.preventDefault()
       if (changes.length && !disabled && !save.isPending) save.mutate()
     }}>
-      <fieldset disabled={disabled || save.isPending} className="space-y-2">
+      <fieldset className="space-y-2">
         <legend className="mb-1 font-medium">ชุดตัวละครในซีน</legend>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {cast.map(character => {
             const keys = outfitImageKeys(character)
-            const automatic = sceneOutfit(character).outfit?.name
+            const automatic = sceneOutfit(character)
             const preview = previewWardrobe?.get(character._id)
+            const outfitKey = preview?.outfit === '' ? '' : preview?.outfitKey ?? draft[character._id] ?? selectedKey(character._id)
+            const { outfit, pictureKey } = outfitKey ? sceneOutfit(character, { characterId: character._id, outfit: '', outfitKey }) : automatic
+            const reference = pictureKey ? references[pictureKey] : undefined
+            const previewName = outfit?.name && !character.singleImageReference && !outfit.usesBaseReference
+              ? `${character.name} · ${outfit.name}` : character.name
             return (
-              <label key={character._id} className="space-y-1">
-                <span>{character.name}</span>
-                <select value={preview?.outfit === '' ? '' : preview?.outfitKey ?? draft[character._id] ?? selectedKey(character._id)}
-                  className="block w-full rounded border px-2 py-1.5"
-                  onChange={event => {
-                    const value = event.target.value
-                    save.reset()
-                    setDraft(current => ({ ...current, [character._id]: value }))
-                  }}>
-                  <option value="">อัตโนมัติ{automatic ? ` · ${automatic}` : ''}</option>
-                  {character.outfits?.map((outfit, index) => <option key={keys[index]} value={keys[index]}>
-                    {outfit.name}{character.outfits?.some((other, i) => i < index && other.name === outfit.name) ? ` (#${index + 1})` : ''}
-                  </option>)}
-                </select>
-                {character.singleImageReference && <span className="block text-xs text-gray-500">ใช้ภาพหลักของตัวละคร</span>}
-              </label>
+              <div key={character._id} className="flex min-w-0 items-center gap-2">
+                <SceneReferenceThumbnail key={pictureKey} name={previewName} reference={reference?.status === 'ready' ? reference : undefined} />
+                <label className="order-2 min-w-0 flex-1 space-y-1">
+                  <span>{character.name}</span>
+                  <select value={outfitKey} disabled={disabled || save.isPending}
+                    className="block w-full rounded border px-2 py-1.5"
+                    onChange={event => {
+                      const value = event.target.value
+                      save.reset()
+                      setDraft(current => ({ ...current, [character._id]: value }))
+                    }}>
+                    <option value="">อัตโนมัติ{automatic.outfit?.name ? ` · ${automatic.outfit.name}` : ''}</option>
+                    {character.outfits?.map((outfit, index) => <option key={keys[index]} value={keys[index]}>
+                      {outfit.name}{character.outfits?.some((other, i) => i < index && other.name === outfit.name) ? ` (#${index + 1})` : ''}
+                    </option>)}
+                  </select>
+                  {character.singleImageReference && <span className="block text-xs text-gray-500">ใช้ภาพหลักของตัวละคร</span>}
+                </label>
+              </div>
             )
           })}
         </div>

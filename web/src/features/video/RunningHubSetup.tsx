@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
+import { appSettingsKey } from '../../hooks/useAppSettings'
 import { runningHubApi, runningHubMessage, runningHubSettingsKey } from './runningHubApi'
 import type { RunningHubSettings } from './runningHubApi'
 
@@ -40,6 +41,8 @@ export function RunningHubSetup({ settings, onClose }: { settings?: RunningHubSe
       setKey('')
       setWorkflowId(result.workflowId)
       setSavedNow(true)
+      void qc.invalidateQueries({ queryKey: appSettingsKey })
+      void qc.invalidateQueries({ queryKey: ['health'] })
     },
   })
   const test = useMutation({

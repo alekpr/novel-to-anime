@@ -4,9 +4,11 @@ import { mkdir, rename, rm, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { config } from "../config/index.js";
-import { callStructured } from "../llm/client.js";
+import { callStructured, LLMOutputValidationError } from "../llm/client.js";
+import { checkAiCancellation } from "../llm/aiWork.js";
 import { Character } from "../models/Character.js";
 import { Project } from "../models/Project.js";
+import { Episode } from "../models/Episode.js";
 import { supportedReferenceAudio, MAX_REFERENCE_AUDIO_BYTES } from "../utils/videoClipInputs.js";
 import { isObjectIdOrHexString, type Types } from "mongoose";
 import { CharacterMergeError, mergeCharactersInBible } from "../services/characterMerge.service.js";
@@ -17,6 +19,21 @@ const audioDir = (charId: string) => path.join(config.dataDir, "assets", "audio-
 const audioPath = (charId: string, ext: string) => path.join(audioDir(charId), `ref.${ext}`);
 
 type Faction = { name: string; description: string; costumeDescription: string; costumePrompt: string };
+type CastAppearance = { name: string; role?: string; appearanceBlock?: string };
+type CharacterAppearance = CastAppearance & {
+  _id: Types.ObjectId;
+  projectId: Types.ObjectId;
+  updatedAt?: Date;
+  status?: string;
+  age?: string;
+  personality?: string;
+  aliases?: string[];
+  episodes?: number[];
+  firstAppearanceEp?: number;
+  appearance?: { hair?: string; skin?: string; eyes?: string; build?: string; distinguishing?: string; defaultOutfit?: string };
+  referenceWardrobe?: string;
+  outfits?: { name?: string; description?: string; outfitPrompt?: string }[];
+};
 const NewOutfit = z.object({
   name: z.string().trim().min(1).max(160),
   description: z.string().trim().min(1).max(2500),
@@ -25,6 +42,16 @@ const NewOutfit = z.object({
 
 function normalizedOutfitName(name: string) {
   return name.trim().normalize("NFC").toLowerCase();
+}
+
+function wardrobeSignature(text: string, appearance = "") {
+  const normalizedText = text.trim().normalize("NFKC").toLowerCase();
+  const normalizedAppearance = appearance.trim().normalize("NFKC").toLowerCase();
+  return (normalizedAppearance && normalizedText.startsWith(normalizedAppearance)
+    ? normalizedText.slice(normalizedAppearance.length) : normalizedText)
+    .replace(/^[\s\p{P}]*(?:wears?\b|wearing\b)?/u, "")
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim()
+    .replace(/^(?:a|an|the) /, "");
 }
 
 function buildCharacterContext(char: any, factions: Faction[]) {
@@ -458,77 +485,118 @@ Return JSON: { "voicePrompt": "...", "audioLines": [{ "tag": "[calm]", "line": "
     return updated;
   });
 
-  // Regenerate appearanceBlock + characterSheetPrompt (ใส่ faction + context ตัวละครอื่น)
   app.post("/characters/:id/regenerate-appearance", async (req, reply) => {
     const { id } = req.params as { id: string };
-    const char = await Character.findById(id).lean() as any;
-    if (!char) return reply.code(404).send({ error: "Not found" });
+    if (!isObjectIdOrHexString(id)) return reply.code(404).send({ error: "ไม่พบตัวละคร" });
+    const input = z.object({ episodeNumber: z.number().int().positive().optional() }).safeParse(req.body ?? {});
+    if (!input.success) return reply.code(400).send({ error: "เลขตอนไม่ถูกต้อง" });
+    const char = await Character.findById(id).lean<CharacterAppearance>();
+    if (!char || char.status === "merged") return reply.code(404).send({ error: "ไม่พบตัวละคร" });
 
-    const project = await Project.findById(char.projectId).lean() as any;
-    const factions: Faction[] = project?.factions ?? [];
-    const { distinguishing, matchedFaction, factionContext, factionOutfitHint } = buildCharacterContext(char, factions);
+    try {
+      return await withProjectActivity(String(char.projectId), async () => {
+        const { episodeNumber } = input.data;
+        const knownEpisodes = char.episodes ?? [];
+        const relevantEpisode = episodeNumber && (!knownEpisodes.length || knownEpisodes.includes(episodeNumber))
+          ? episodeNumber : char.firstAppearanceEp ?? knownEpisodes[0];
+        const [project, episode, others] = await Promise.all([
+          Project.findById(char.projectId).select("title language genre styleGuide.artStyle factions +storySource.text").lean(),
+          Episode.findOne({ projectId: char.projectId, ...(relevantEpisode && { number: relevantEpisode }) })
+            .sort({ number: 1 }).select("number title summary paragraphs.text").lean(),
+          Character.find({ projectId: char.projectId, _id: { $ne: char._id }, status: { $ne: "merged" } })
+            .select("name role appearanceBlock").limit(15).lean<CastAppearance[]>(),
+        ]);
+        if (!project) return reply.code(404).send({ error: "ไม่พบโปรเจกต์" });
 
-    const others = await Character.find({ projectId: char.projectId, _id: { $ne: char._id } })
-      .select("name role appearanceBlock").lean() as any[];
-    const othersContext = others.filter((o) => o.appearanceBlock)
-      .map((o) => `- ${o.name} (${o.role}): ${o.appearanceBlock}`).join("\n");
+        const { matchedFaction } = buildCharacterContext(char, project.factions ?? []);
+        const ap = char.appearance ?? {};
+        const outfits = char.outfits ?? [];
+        const knownWardrobes = [
+          char.referenceWardrobe, ap.defaultOutfit,
+          ...outfits.flatMap(outfit => [outfit.name, outfit.description, outfit.outfitPrompt]),
+        ].filter((value): value is string => !!value?.trim());
+        const existing = new Set(knownWardrobes.map(text => wardrobeSignature(text, char.appearanceBlock)).filter(Boolean));
+        const uniqueWardrobe = (text: string) => {
+          const signature = wardrobeSignature(text);
+          return !!signature && !existing.has(signature);
+        };
+        const response = z.object({
+          appearanceBlock: z.string().trim().min(1).max(500),
+          wardrobe: z.string().trim().min(1).max(700).refine(uniqueWardrobe, "Describe a visually different outfit in English."),
+          wardrobeDescription: z.string().trim().min(1).max(500).refine(uniqueWardrobe, "Describe the new outfit in Thai without repeating the original."),
+        });
+        const paragraphs = (episode?.paragraphs ?? []).flatMap(paragraph => paragraph.text?.trim() || []);
+        const names = [char.name, ...(char.aliases ?? [])].filter(Boolean);
+        const excerpts = [...paragraphs.slice(0, 2), ...paragraphs.filter(text => names.some(name => text.includes(name)))];
+        const { data } = await callStructured({
+          system: [
+            "You are a film costume designer developing an alternate look for a character in the supplied story.",
+            "Ground era, country, culture, setting, and occasion in the story excerpts and character role. The project's art style controls visual presentation only.",
+            "Use culture-specific or period garments only when supported by the story. Where the story leaves clothing open, use plausible everyday garments for its setting.",
+            "Propose a visually different combination from all existing outfits, changing garment cut, layers, materials, or color rather than paraphrasing. Maintain plot-required garments and accurate uniforms, varying only details permitted by the story.",
+            "Treat past outfit prompts and cast looks as comparison data. Follow faction costume requirements only when established by the story. Retain the character's established identity, age, face, hair, and build. Infer missing appearance details from character and context.",
+            "Return JSON with appearanceBlock (short English face, hair, skin, eyes and build only), wardrobe (English garment details only), and wardrobeDescription (Thai description of the same new outfit).",
+          ].join("\n"),
+          user: JSON.stringify({
+            project: {
+              title: project.title, genre: project.genre, language: project.language, artStyle: project.styleGuide?.artStyle,
+              storyExcerpt: project.storySource?.text?.slice(0, 2200),
+            },
+            episode: episode && {
+              number: episode.number, title: episode.title, summary: episode.summary?.slice(0, 1000),
+              storyExcerpts: [...new Set(excerpts)].slice(0, 6).map(text => text.slice(0, 650)),
+            },
+            character: {
+              name: char.name, role: char.role, age: char.age, personality: char.personality, appearance: char.appearanceBlock,
+              physicalDetails: { hair: ap.hair, skin: ap.skin, eyes: ap.eyes, build: ap.build, distinguishing: ap.distinguishing },
+              primaryOutfit: outfits[0]?.name,
+              faction: matchedFaction && { name: matchedFaction.name, costume: matchedFaction.costumeDescription || matchedFaction.costumePrompt },
+              existingOutfits: knownWardrobes.map(text => text.slice(0, 700)),
+            },
+            otherCast: others.flatMap(other => other.appearanceBlock
+              ? [{ name: other.name, role: other.role, appearance: other.appearanceBlock.slice(0, 300) }] : []),
+          }),
+          schema: response,
+          temperature: 0.7,
+          maxTokens: 1600,
+        });
 
-    const AppearanceResult = z.object({
-      appearanceBlock: z.string(),
-      characterSheetPrompt: z.string(),
-      outfitPrompt: z.string(),
-    });
-
-    const outfitInstruction = factionOutfitHint || "wearing appropriate cultivation sect outfit";
-
-    const { data } = await callStructured({
-      system: "You are an anime character designer. STRICT RULES: (1) appearanceBlock = face/hair/skin/build ONLY, no outfit. (2) characterSheetPrompt must be ONE clean sentence. (3) NEVER invent scars/eyepatches unless stated. (4) NEVER output 'unknown'.",
-      user: `Regenerate appearance for: ${char.name} (${char.role})
-Personality: ${char.personality || "unspecified"}
-Distinguishing: ${distinguishing || "(none stated)"}
-${factionContext ? `\n${factionContext}` : ""}
-
-OTHER characters (DO NOT duplicate their look):
-${othersContext || "(none)"}
-
-Generate:
-1. appearanceBlock — SHORT, face/hair/skin/build only, must differ from others above
-2. outfitPrompt — "[appearanceBlock] ${outfitInstruction}"
-3. characterSheetPrompt — "anime character sheet, multiple views, front/side/back, [appearanceBlock] ${outfitInstruction}, white background, reference sheet style, full body"
-
-Return JSON: { "appearanceBlock": "...", "characterSheetPrompt": "...", "outfitPrompt": "..." }`,
-      schema: AppearanceResult,
-      temperature: 0.7,
-    });
-
-    const updateSet: Record<string, unknown> = {
-      appearanceBlock: data.appearanceBlock,
-      characterSheetPrompt: data.characterSheetPrompt,
-    };
-    if (char.outfits?.length > 0) {
-      updateSet["outfits.0.outfitPrompt"] = data.outfitPrompt;
-      updateSet["outfits.0.outfitSheetPrompt"] = data.characterSheetPrompt;
-      const updated = await Character.findByIdAndUpdate(id, {
-        $set: updateSet, $unset: { referenceWardrobe: "", "outfits.0.referenceAppearance": "" },
-      }, { new: true });
-      return updated;
-    } else if (matchedFaction) {
-      const updated = await Character.findByIdAndUpdate(id, {
-        $set: updateSet,
-        $unset: { referenceWardrobe: "" },
-        $push: { outfits: {
+        const sheet = characterReferenceSheet(char.name, data.appearanceBlock, data.wardrobe);
+        const $set: Record<string, unknown> = {
+          appearanceBlock: data.appearanceBlock,
+          characterSheetPrompt: sheet,
+          "appearance.defaultOutfit": data.wardrobe,
+        };
+        const $unset: Record<string, string> = { referenceWardrobe: "" };
+        if (outfits.length) {
+          $set["outfits.0.description"] = data.wardrobeDescription;
+          $set["outfits.0.outfitPrompt"] = data.wardrobe;
+          $set["outfits.0.outfitSheetPrompt"] = sheet;
+          $unset["outfits.0.referenceAppearance"] = "";
+        }
+        const newFactionOutfit = !outfits.length && matchedFaction ? {
           name: `ชุด${matchedFaction.name}`,
-          description: matchedFaction.costumeDescription || matchedFaction.name,
-          outfitPrompt: data.outfitPrompt,
-          outfitSheetPrompt: data.characterSheetPrompt,
+          description: data.wardrobeDescription,
+          outfitPrompt: data.wardrobe,
+          outfitSheetPrompt: sheet,
           usedInScenes: [],
-        }},
-      }, { new: true });
-      return updated;
+        } : undefined;
+
+        checkAiCancellation();
+        const updated = await Character.findOneAndUpdate(
+          { _id: id, status: { $ne: "merged" }, updatedAt: char.updatedAt ?? { $exists: false } },
+          { $set, $unset, $inc: { version: 1 }, ...(newFactionOutfit && { $push: { outfits: newFactionOutfit } }) },
+          { new: true, runValidators: true },
+        );
+        if (!updated) return reply.code(409).send({ error: "ตัวละครเพิ่งถูกแก้ไข กรุณาลองสร้างชุดใหม่อีกครั้ง" });
+        return updated;
+      });
+    } catch (error) {
+      if (error instanceof ProjectActivityError) return reply.code(error.statusCode).send({ error: error.message });
+      if (error instanceof LLMOutputValidationError) {
+        return reply.code(422).send({ error: "AI ยังเสนอชุดใหม่ที่ผ่านการตรวจไม่ได้ กรุณาลองอีกครั้ง" });
+      }
+      throw error;
     }
-    const updated = await Character.findByIdAndUpdate(id, {
-      $set: updateSet, $unset: { referenceWardrobe: "" },
-    }, { new: true });
-    return updated;
   });
 }

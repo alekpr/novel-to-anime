@@ -3,18 +3,16 @@ import { useState } from 'react'
 import { DRAMA_MAX_CLIP_SECONDS, DRAMA_MIN_CLIP_SECONDS, isDramaClipDuration } from '../../../../src/utils/shortDrama'
 import { charactersApi, locationsApi, type Scene, type SceneInsertInput } from '../../lib/api'
 
-export function InsertSceneForm({ projectId, scenes, busy, error, onClose, onSave }: {
+export type SceneInsertPosition = { after?: Scene; before?: Scene; key: string }
+
+export function InsertSceneForm({ projectId, positions, busy, error, onClose, onSave }: {
   projectId: string
-  scenes: Scene[]
+  positions: SceneInsertPosition[]
   busy: boolean
   error?: string
   onClose: () => void
   onSave: (input: SceneInsertInput) => void
 }) {
-  const gaps = scenes.slice(0, -1).flatMap((after, index) => {
-    const before = scenes[index + 1]
-    return after.dramaBeat && before.dramaBeat ? [{ after, before, key: `${after._id}:${before._id}` }] : []
-  })
   const [position, setPosition] = useState('')
   const [title, setTitle] = useState('')
   const [summary, setSummary] = useState('')
@@ -28,7 +26,7 @@ export function InsertSceneForm({ projectId, scenes, busy, error, onClose, onSav
   const approvedCast = (characters.data ?? []).filter(character => character.status === 'approved')
   const approvedLocations = (locations.data ?? []).filter(location => location.status === 'approved')
   const selectedCast = approvedCast.filter(character => cast.includes(character._id))
-  const gap = gaps.find(item => item.key === position)
+  const gap = positions.find(item => item.key === position)
   const durationSec = Number(seconds)
   const valid = !!gap && !!title.trim() && !!summary.trim() && isDramaClipDuration(durationSec) &&
     lines.every(line => line.lineTh.trim() && selectedCast.some(character => character._id === line.speakerId))
@@ -38,7 +36,7 @@ export function InsertSceneForm({ projectId, scenes, busy, error, onClose, onSav
       event.preventDefault()
       if (!gap || !valid || busy) return
       onSave({
-        afterSceneId: gap.after._id, beforeSceneId: gap.before._id, title: title.trim(), summary: summary.trim(), durationSec,
+        afterSceneId: gap.after?._id, beforeSceneId: gap.before?._id, title: title.trim(), summary: summary.trim(), durationSec,
         timeOfDay: timeOfDay.trim() || undefined, locationId: locationId || undefined, characterIds: cast,
         dialogue: lines.map(({ speakerId, lineTh }) => ({ speakerId, lineTh: lineTh.trim() })),
       })
@@ -47,9 +45,11 @@ export function InsertSceneForm({ projectId, scenes, busy, error, onClose, onSav
         <label className="block space-y-1">
           <span>ตำแหน่งแทรก</span>
           <select value={position} required onChange={event => setPosition(event.target.value)} className="block w-full rounded border px-2 py-1.5">
-            <option value="">เลือกคู่ซีน</option>
-            {gaps.map(({ after, before, key }) => <option key={key} value={key}>
-              {after.sceneCode} {after.title} → {before.sceneCode} {before.title}
+            <option value="">เลือกตำแหน่งแทรก</option>
+            {positions.map(({ after, before, key }) => <option key={key} value={key}>
+              {after && before ? `${after.sceneCode} ${after.title} → ${before.sceneCode} ${before.title}`
+                : before ? `ก่อนซีนแรก · ${before.sceneCode} ${before.title}`
+                  : `หลังซีนสุดท้าย · ${after?.sceneCode} ${after?.title}`}
             </option>)}
           </select>
         </label>

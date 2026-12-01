@@ -525,10 +525,12 @@ export async function shotRoutes(app: FastifyInstance) {
       if (!cast.length) return reply.code(409).send({ error: "เลือกช็อตที่มีตัวละครผู้พูดจาก Bible ก่อน" });
       const speakers = new Map(cast.map(character => [character.name, character]));
       const sourceRange = scene.sourceRange;
-      const sceneParagraphs = sourceRange ? (episode?.paragraphs ?? []).filter(({ idx }) =>
-        typeof idx === "number" && idx >= (sourceRange.fromParagraph ?? 0) && idx <= (sourceRange.toParagraph ?? Infinity)) : [];
+      const includesParagraph = ({ idx }: { idx: number }) =>
+        typeof idx === "number" && idx >= (sourceRange?.fromParagraph ?? 0) && idx <= (sourceRange?.toParagraph ?? Infinity);
+      const sceneParagraphs = sourceRange ? (episode?.paragraphs ?? []).filter(includesParagraph) : [];
+      const originalLines = sourceRange ? scriptedDramaDialogue(episode?.paragraphs ?? [], bibleCast).filter(includesParagraph) : [];
       const existingDialogue = new Set([
-        ...clipLines.map(line => line.lineTh), ...scriptedDramaDialogue(sceneParagraphs).map(line => line.lineTh),
+        ...clipLines.map(line => line.lineTh), ...originalLines.map(line => line.lineTh),
       ].filter(isSpokenLine).map(dialogueKey));
       const context = cast.map(({ name, aliases, role, age, personality, relationships, voice }) => ({
         name, aliases, role, age, personality,

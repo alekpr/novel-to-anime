@@ -6,6 +6,8 @@ import api from '../../lib/api'
 import { setAppearance, useAppearance } from '../../lib/appearance'
 import type { Appearance } from '../../lib/appearance'
 import { aiProviderName, appSettingsKey, useAppSettings } from '../../hooks/useAppSettings'
+import { RunningHubConnection, RunningHubSetup } from '../video/RunningHubSetup'
+import { runningHubApi, runningHubSettingsKey } from '../video/runningHubApi'
 
 interface HealthData {
   status: string
@@ -22,12 +24,18 @@ export function SettingsPage() {
   const qc = useQueryClient()
   const appearance = useAppearance()
   const [modelDraft, setModelDraft] = useState<string>()
+  const [showRunningHubSetup, setShowRunningHubSetup] = useState(false)
   const { data: health, isLoading: healthLoading, refetch } = useQuery<HealthData>({
     queryKey: ['health'],
     queryFn: () => api.get('/health').then(r => r.data),
     refetchInterval: 30_000,
   })
   const { data: settings } = useAppSettings()
+  const runningHub = useQuery({
+    queryKey: runningHubSettingsKey,
+    queryFn: runningHubApi.settings,
+    refetchOnMount: 'always',
+  })
   const model = modelDraft ?? settings?.llmModel
   const modelChanged = model !== settings?.llmModel
   const saveModel = useMutation({
@@ -134,14 +142,6 @@ export function SettingsPage() {
                 <span>{settings.llmKeySet ? 'ตั้งค่าแล้ว' : '❌ ไม่ได้ตั้ง'}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-gray-500">RunningHub URL</span>
-                <span className="font-mono text-xs">{settings.rhBaseUrl}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-gray-500">RunningHub Key</span>
-                <span className="font-mono">{settings.rhKeySet ? settings.rhKeyPreview : '❌ ไม่ได้ตั้ง'}</span>
-              </div>
-              <div className="flex justify-between">
                 <span className="text-gray-500">Data Directory</span>
                 <span className="font-mono text-xs">{settings.dataDir}</span>
               </div>
@@ -160,6 +160,27 @@ export function SettingsPage() {
             </p>
           </div>
         )}
+
+        <section className="space-y-3 rounded-xl border bg-white p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-medium">RunningHub</h2>
+              {runningHub.data && <RunningHubConnection settings={runningHub.data} />}
+            </div>
+            <button type="button" disabled={!runningHub.data} onClick={() => setShowRunningHubSetup(true)}
+              className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">
+              Setup RunningHub
+            </button>
+          </div>
+          {runningHub.data?.workflowId && <p className="text-sm text-gray-600">Workflow ID <span className="font-mono">{runningHub.data.workflowId}</span> · ใช้ทุกโปรเจกต์</p>}
+          {settings?.rhBaseUrl && <p className="break-all font-mono text-xs text-gray-500">{settings.rhBaseUrl}</p>}
+          {runningHub.isLoading && <p role="status" className="text-sm text-gray-500">กำลังโหลดการตั้งค่า RunningHub…</p>}
+          {runningHub.isError && <p role="alert" className="text-sm text-red-700">
+            โหลดการตั้งค่า RunningHub ไม่สำเร็จ{' '}
+            <button type="button" onClick={() => void runningHub.refetch()} className="underline">ลองอีกครั้ง</button>
+          </p>}
+        </section>
+        {showRunningHubSetup && <RunningHubSetup settings={runningHub.data} onClose={() => setShowRunningHubSetup(false)} />}
 
         {/* Backup */}
         <div className="bg-white border rounded-xl p-5 space-y-3">

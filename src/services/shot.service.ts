@@ -15,7 +15,7 @@ import { Project } from "../models/Project.js";
 import { queues } from "../queues/jobRunner.js";
 import { DRAMA_MAX_CLIP_SECONDS, DRAMA_MIN_CLIP_SECONDS, DRAMA_REPLAN_MESSAGE, alignDramaShotTiming, fitsDramaScene, hasInvalidDramaScenes, isDramaClipDuration, minimumDramaShotDuration, plannedActionOnlySeconds, shotTimeline, type DramaActionBeat } from "../utils/shortDrama.js";
 import { dramaSceneTiming } from "../utils/dramaSceneTiming.js";
-import { dramaSpeechSeconds, hasSpecificActingCue, isImmediateScriptedReply, isOffscreenAudioSource, isSpokenLine, matchScriptedDramaDialogue, plannedDramaDialogue, resolveCastName, resolveScriptedSpeaker, scriptedDramaDialogue, splitMergedDramaDialogue, type AddedDramaLine } from "../utils/dramaDialogue.js";
+import { dramaSpeechSeconds, hasSpecificActingCue, isImmediateScriptedReply, isOffscreenAudioSource, isSpokenLine, matchScriptedDramaDialogue, plannedDramaDialogue, readScriptDialogue, resolveCastName, resolveScriptedSpeaker, scriptedDramaDialogue, splitMergedDramaDialogue, type AddedDramaLine } from "../utils/dramaDialogue.js";
 import { CAMERA_FRAMINGS, CAMERA_MOVEMENTS, cameraAngleFromDirection, cameraDirectionMatchesAngle, cameraMovementFromDirection, DRAMA_CAMERA_ANGLES, DRAMA_CAMERA_LABELS, distinctDramaAngles, fitPortraitFocus,
   isPortraitRatio, portraitFocusCount, type DramaCameraAngle } from "../utils/dramaCamera.js";
 import { config } from "../config/index.js";
@@ -26,6 +26,15 @@ import { sceneOutfit, wardrobeFromReferenceEdits, wardrobeReferenceCharacterId, 
 type SceneLean = Record<string, any>;
 type EpisodeLean = Record<string, any>;
 type CharLean = Record<string, any>;
+type ScriptParagraph = { idx: number; text: string };
+
+function sceneScriptParagraphs(scene: SceneLean, episode: EpisodeLean): ScriptParagraph[] {
+  if (scene.dramaBeat?.manualInsert) return [];
+  const from = scene.sourceRange?.fromParagraph ?? 0;
+  const to = scene.sourceRange?.toParagraph ?? Infinity;
+  return (episode.paragraphs as ScriptParagraph[]).filter(({ idx }) => idx >= from && idx <= to);
+}
+
 type RevisionShot = {
   order: number; durationSec: number; action?: string; camera?: string; cameraMovement?: string; cameraMovementType?: LLMShotType["cameraMovementType"]; narrativePurpose?: string; sfx?: string; direction?: unknown;
   cameraAngle?: DramaCameraAngle; cameraSetup?: unknown; portraitFraming?: unknown; emotion?: string; characterIds?: unknown[]; locationId?: unknown;
@@ -337,28 +346,30 @@ At the first instant, preserve the actors' positions relative to landmarks, dist
     }),
   }))));
 
-  const sceneParagraphs = scene.dramaBeat?.manualInsert ? [] : (episode.paragraphs as { idx: number; text: string }[])
-    .filter((p: any) => {
-      const from = (scene.sourceRange as { fromParagraph?: number } | null)?.fromParagraph ?? 0;
-      const to = (scene.sourceRange as { toParagraph?: number } | null)?.toParagraph ?? 999;
-      return (p.idx ?? 0) >= from && (p.idx ?? 0) <= to;
-    });
+  const sceneParagraphs = sceneScriptParagraphs(scene, episode);
+  const script = shortDrama && !scene.dramaBeat?.manualInsert ? readScriptDialogue(episode.paragraphs,
+    characters.map(character => ({ name: character.name as string, aliases: character.aliases as string[] | undefined }))) : undefined;
+  const paragraphIds = new Set(sceneParagraphs.map(paragraph => paragraph.idx));
+  const scriptedLines = script?.turns.filter(turn => paragraphIds.has(turn.idx)) ?? [];
+  const scriptedParagraphs = new Set(scriptedLines.map(line => line.idx));
+  const spokenOnly = new Set<number>();
   const sceneText = sceneParagraphs.flatMap(paragraph => {
-    const text = shortDrama
-      ? paragraph.text.split(/\r?\n/u).filter(line => !scriptedDramaDialogue([{ idx: paragraph.idx, text: line }]).length).join("\n").trim()
-      : paragraph.text;
+    const text = script ? (script.narrativeByParagraph.get(paragraph.idx) ?? []).join("\n").trim() : paragraph.text;
+    if (!text && scriptedParagraphs.has(paragraph.idx)) spokenOnly.add(paragraph.idx);
     return text ? [`[${paragraph.idx}] ${text}`] : [];
   }).join("\n\n");
-  const savedDialogueShots = revision?.shots ?? (preserveSavedDialogue || scene.dramaBeat?.dialogueFromShots
+  const priorShots = revision?.shots ?? (preserveSavedDialogue || scene.dramaBeat?.dialogueFromShots
     ? await Shot.find({ sceneId: scene._id }).sort({ order: 1 }).select("order dialogue locationId").lean<Pick<RevisionShot, "order" | "dialogue" | "locationId">[]>()
     : undefined);
+  const savedDialogueShots = revision || scene.dramaBeat?.dialogueFromShots || scene.generatedDialogueRemoved ||
+    priorShots?.some(shot => shot.dialogue?.some(line => isSpokenLine(line.lineTh))) ? priorShots : undefined;
   const baselineDialogue = savedDialogueShots ? savedDialogueShots.flatMap(shot => shot.dialogue.flatMap(line => isSpokenLine(line.lineTh) &&
     !excludedCast.has(String(line.speakerId)) ? [{
     idx: shot.order * 2, speaker: charactersById.get(String(line.speakerId))?.name as string ?? "ผู้พูดที่ไม่ได้อนุมัติ",
     lineTh: line.lineTh, audioSource: isOffscreenAudioSource(line.audioSource) ? line.audioSource :
       shortDrama && shot.locationId && String(shot.locationId) !== String(scene.locationId) ? "phone" as const : undefined,
     source: line.source === "generated" ? "generated" as const : "original" as const,
-  }] : [])) : shortDrama ? plannedDramaDialogue(scriptedDramaDialogue(sceneParagraphs).map(line => ({
+  }] : [])) : shortDrama ? plannedDramaDialogue(scriptedLines.map(line => ({
     ...line, ...resolveScriptedSpeaker(line.speaker, approvedCast),
   })), ((scene.dramaBeat.addedDialogue ?? []) as AddedDramaLine[]).map(line => ({ ...line, speakerName: toCharacterName(line.speakerName) }))) : [];
   const numberedShots = revision ? numberedRevisionShots(revision.feedback) : [];
@@ -426,7 +437,8 @@ At the first instant, preserve the actors' positions relative to landmarks, dist
   const callerLocationsByName = new Map(callerLocations.filter(({ _id }) => String(_id) !== String(scene.locationId)).map(location => [location.name, location]));
   if (savedDialogueShots && !requiredDialogue.length) dialoguePurpose = undefined;
   if (dialogueEdit && !exactLine) dialoguePurpose = undefined;
-  const actionOnlyBeats = (scene.dramaBeat?.actionOnlyBeats ?? []) as DramaActionBeat[];
+  const storedActionOnlyBeats = (scene.dramaBeat?.actionOnlyBeats ?? []) as DramaActionBeat[];
+  const actionOnlyBeats = savedDialogueShots ? storedActionOnlyBeats : storedActionOnlyBeats.filter(beat => !spokenOnly.has(beat.paragraph));
   const actionOnlySec = revision ? 0 : plannedActionOnlySeconds(actionOnlyBeats);
   const plannedSpeechSec = revision && !replacement.length && !exactLine ? 0 :
     requiredDialogue.length ? requiredSpeechSec : dialoguePurpose ? dialogueBudgetSec ?? 0 : 0;
@@ -1023,6 +1035,10 @@ Approved caller-side location names: ${JSON.stringify([...callerLocationsByName.
         "dramaBeat.dialogueFromShots": true,
         "dramaBeat.dialogueBudgetSec": Math.ceil(dramaSpeechSeconds(revisedDialogue) * 10 - 1e-8) / 10,
       }),
+      ...(!revision && shortDrama && !savedDialogueShots && requiredDialogue.length > 0 && {
+        ...(dialogueBudgetSec === 0 && { "dramaBeat.dialogueBudgetSec": Math.ceil(requiredSpeechSec * 10 - 1e-8) / 10 }),
+        ...(storedActionOnlyBeats.length !== actionOnlyBeats.length && { "dramaBeat.actionOnlyBeats": actionOnlyBeats }),
+      }),
       ...(shortDrama && revision && actionOnlyBeats.length > 0 && { "dramaBeat.actionOnlyBeats": [] }),
       ...(durationAdjustment && { estDurationSec: totalDur, "dramaBeat.clipDurationsSec": [totalDur] }),
     });
@@ -1065,13 +1081,15 @@ export async function runShotList(
   const episode = await Episode.findById(episodeId).lean();
   if (!episode) throw new Error(`Episode ${episodeId} not found`);
 
-  const scenes = await Scene.find({ episodeId }).sort({ order: 1 }).lean();
+  const scenes = await Scene.find({ episodeId }).sort({ order: 1 }).lean<SceneLean[]>();
   if (scenes.length === 0) throw new Error("No scenes found — run S2 first");
   if (hasInvalidDramaScenes(scenes)) throw new Error(DRAMA_REPLAN_MESSAGE);
 
   await Job.findByIdAndUpdate(jobId, { status: "running", progress: 0.05, statusMessage: "เตรียมข้อมูล…" });
 
-  const characters = await Character.find({ projectId, status: "approved" }).lean();
+  const characters = await Character.find({ projectId, status: "approved" }).lean<CharLean[]>();
+  const approvedCast = characters.map(character => ({ name: character.name as string, aliases: character.aliases as string[] | undefined }));
+  const sourceDialogue = scriptedDramaDialogue(episode.paragraphs, approvedCast);
   let prevSummary = episode.summary ?? "";
   let totalTokensIn = 0;
   let totalTokensOut = 0;
@@ -1098,9 +1116,10 @@ export async function runShotList(
 
   if (scenes.some(scene => scene.dramaBeat)) {
     await withDramaShotWork(episodeId, async () => {
-      const byScene = new Map<string, { order: number; durationSec: number }[]>();
-      const saved = await Shot.find({ episodeId }).sort({ order: 1 }).select("sceneId order durationSec")
-        .lean<{ sceneId: unknown; order: number; durationSec: number }[]>();
+      type SavedShot = { sceneId: unknown; order: number; durationSec: number; dialogue?: { lineTh?: string }[] };
+      const byScene = new Map<string, SavedShot[]>();
+      const saved = await Shot.find({ episodeId }).sort({ order: 1 }).select("sceneId order durationSec dialogue.lineTh")
+        .lean<SavedShot[]>();
       for (const shot of saved) {
         const key = String(shot.sceneId);
         const entries = byScene.get(key) ?? [];
@@ -1110,8 +1129,13 @@ export async function runShotList(
       for (const scene of scenes) {
         checkAiCancellation();
         const current = byScene.get(String(scene._id)) ?? [];
+        const hasMissingDialogue = !!scene.dramaBeat && !scene.dramaBeat.dialogueFromShots && !scene.generatedDialogueRemoved &&
+          !current.some(shot => shot.dialogue?.some(line => isSpokenLine(line.lineTh))) &&
+          ((scene.dramaBeat.addedDialogue as AddedDramaLine[] | undefined)?.some(line => isSpokenLine(line.lineTh)) ||
+            (!scene.dramaBeat.manualInsert && sourceDialogue.some(line =>
+              line.idx >= (scene.sourceRange?.fromParagraph ?? 0) && line.idx <= (scene.sourceRange?.toParagraph ?? Infinity))));
         const hasCompleteShots = !!scene.dramaBeat && current.length === scene.shotCount &&
-          scene.totalDurationSec === scene.estDurationSec && fitsDramaScene(current, scene.estDurationSec);
+          scene.totalDurationSec === scene.estDurationSec && fitsDramaScene(current, scene.estDurationSec) && !hasMissingDialogue;
         if (hasCompleteShots && !regenerateAll) {
           completedScenes++;
           prevSummary = typeof scene.summary === "string" ? scene.summary : prevSummary;

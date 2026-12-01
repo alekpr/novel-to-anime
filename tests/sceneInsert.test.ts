@@ -36,16 +36,19 @@ app.register(sceneRoutes);
 beforeEach(() => vi.clearAllMocks());
 afterAll(() => app.close());
 
+function insert(position: { afterSceneId?: string; beforeSceneId?: string }) {
+  return app.inject({ method: "POST", url: `/episodes/${episodeId}/scenes/insert`, payload: {
+    ...position, title: "ทางเดิน", summary: "ประตูค่อย ๆ ปิด", durationSec: 6, characterIds: [], dialogue: [],
+  } });
+}
+
 it("creates only the selected inserted scene and refreshes later timeline offsets", async () => {
   db.characters.mockResolvedValueOnce([]);
   db.sceneList.mockReturnValue({ sort: () => ({ select: () => ({ lean: async () => scenes }) }) });
   db.create.mockResolvedValue({ _id: "inserted" });
-  const insert = (beforeSceneId: string) => app.inject({ method: "POST", url: `/episodes/${episodeId}/scenes/insert`, payload: {
-    afterSceneId: ids[0], beforeSceneId, title: "ทางเดิน", summary: "ประตูค่อย ๆ ปิด", durationSec: 6, characterIds: [], dialogue: [],
-  } });
-  expect((await insert(ids[2])).statusCode).toBe(409);
+  expect((await insert({ afterSceneId: ids[0], beforeSceneId: ids[2] })).statusCode).toBe(409);
   expect(db.create).not.toHaveBeenCalled();
-  const response = await insert(ids[1]);
+  const response = await insert({ afterSceneId: ids[0], beforeSceneId: ids[1] });
   expect(response.statusCode).toBe(201);
   expect(response.json()).toEqual({ id: "inserted", sceneCode: "EP01-S01-I01" });
   expect(db.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -54,6 +57,35 @@ it("creates only the selected inserted scene and refreshes later timeline offset
   }));
   expect(db.offsets).toHaveBeenCalledExactlyOnceWith(episodeId, 1.5);
   expect(db.deleteScene).not.toHaveBeenCalled();
+});
+
+it.each([
+  { direction: "before", field: "beforeSceneId", orderChange: -1 },
+  { direction: "after", field: "afterSceneId", orderChange: 1 },
+] as const)("inserts $direction the only scene and refuses a repeated insertion at a stale edge", async ({ field, orderChange }) => {
+  const first = { ...scenes[0] };
+  const inserted = { ...scenes[1], order: first.order + orderChange, sceneCode: "EP01-S01-I01" };
+  const ordered = orderChange < 0 ? [inserted, first] : [first, inserted];
+  db.characters.mockResolvedValueOnce([]);
+  db.sceneList.mockReturnValueOnce({ sort: () => ({ select: () => ({ lean: async () => [first] }) }) })
+    .mockReturnValueOnce({ sort: () => ({ select: () => ({ lean: async () => ordered }) }) });
+  db.create.mockResolvedValueOnce(inserted);
+
+  const response = await insert({ [field]: first._id });
+  expect(response.statusCode).toBe(201);
+  expect(response.json()).toEqual({ id: inserted._id, sceneCode: inserted.sceneCode });
+  expect(db.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    order: inserted.order, sceneCode: inserted.sceneCode, dramaBeat: expect.objectContaining({ manualInsert: true }),
+  }));
+  expect(db.offsets).toHaveBeenCalledExactlyOnceWith(episodeId, inserted.order);
+  expect((await insert({ [field]: first._id })).statusCode).toBe(409);
+  expect(db.create).toHaveBeenCalledTimes(1);
+  expect(db.deleteScene).not.toHaveBeenCalled();
+});
+
+it("requires a scene anchor when specifying an insertion position", async () => {
+  expect((await insert({})).statusCode).toBe(400);
+  expect(db.sceneList).not.toHaveBeenCalled();
 });
 
 it("deletes the selected scene and its shots, and shifts only later clip offsets", async () => {

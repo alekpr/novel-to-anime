@@ -79,7 +79,7 @@ export async function planSceneBreakdown(
   const charField = useGemini ? `"characterIds": ["CHAR_1", "CHAR_2"]` : `"characterNames": ["ชื่อตัวละคร"]`;
   const charNote = useGemini ? "use CHAR_N/LOC_N IDs only" : "ใช้ชื่อจริงจาก Bible";
   const allowedOverageSec = Math.min(3, Math.floor(targetEpDurationSec * 0.03));
-  const scriptedDialogue = shortDrama ? scriptedDramaDialogue(Array.from(episode.paragraphs)).map(line => ({
+  const scriptedDialogue = shortDrama ? scriptedDramaDialogue(Array.from(episode.paragraphs), characters).map(line => ({
     ...line, ...resolveScriptedSpeaker(line.speaker, characters),
   })) : [];
   const dialogueInRange = (from: number, to: number) => scriptedDialogue.filter(line => line.idx >= from && line.idx <= to);
@@ -248,7 +248,7 @@ export async function runSceneBreakdown(projectId: string, episodeId: string, jo
     const firstStory = openingParagraphs.find(p => hasScriptStoryContent(p.text));
     const openingText = [openingParagraphs[0], firstStory].flatMap(p => {
       const line = p?.text?.trim().split(/\r?\n/u, 1)[0];
-      return line && !scriptedDramaDialogue([{ idx: p?.idx, text: line }]).length ? [line] : [];
+      return line && !scriptedDramaDialogue([{ idx: p?.idx, text: line }], [...charMap.keys()]).length ? [line] : [];
     }).join("\n");
 
     await Scene.create({

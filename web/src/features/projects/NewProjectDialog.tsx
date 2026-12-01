@@ -3,6 +3,8 @@ import { isAxiosError } from 'axios'
 import { useEffect, useRef, useState } from 'react'
 import { projectsApi } from '../../lib/api'
 import type { CreateProjectInput, Project } from '../../lib/api'
+import { NEW_PROJECT_STYLE_GUIDE } from '../../../../src/utils/projectStyle'
+import { ProjectStyleFields } from './ProjectStyleFields'
 
 const modes = [
   { id: 'manual', label: 'ใส่ตอนเอง', hint: 'เพิ่มทีละตอนภายหลัง' },
@@ -20,6 +22,7 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose: () => void; 
   const [genre, setGenre] = useState('')
   const [episodeCount, setEpisodeCount] = useState('3')
   const [source, setSource] = useState({ story: '', outline: '' })
+  const [styleGuide, setStyleGuide] = useState(NEW_PROJECT_STYLE_GUIDE)
   const create = useMutation({ mutationFn: projectsApi.create, onSuccess: onCreated })
   const count = Number(episodeCount)
   const valid = !!title.trim() && (mode === 'manual' || (!!source[mode].trim() && Number.isSafeInteger(count) && count >= 1))
@@ -35,7 +38,7 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose: () => void; 
 
   function submit() {
     if (!valid || create.isPending) return
-    const payload: CreateProjectInput = { title: title.trim() }
+    const payload: CreateProjectInput = { title: title.trim(), styleGuide }
     if (mode !== 'manual') {
       payload.storySource = { mode, text: source[mode].trim(), episodeCount: count }
       if (genre.trim()) payload.genre = genre.trim()
@@ -103,6 +106,10 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose: () => void; 
               </div>
             </>
           )}
+          <fieldset className="rounded-xl border border-slate-200 px-4 pb-4 pt-2">
+            <legend className="px-1 text-sm font-semibold">Project Settings</legend>
+            <ProjectStyleFields value={styleGuide} onChange={setStyleGuide} />
+          </fieldset>
         </fieldset>
         {create.isPending && mode !== 'manual' && (
           <p role="status" className="mx-5 mb-4 flex items-center gap-2 rounded-xl bg-indigo-50 px-3 py-2.5 text-sm text-indigo-800 sm:mx-7">

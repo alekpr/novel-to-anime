@@ -14,7 +14,7 @@ const location = { _id: "house", name: "บ้าน" } as Location;
 const support = { _id: "hall", name: "โถง" } as Location;
 const prop = { _id: "phone", name: "โทรศัพท์" } as PropObject;
 const other = { _id: "bag", name: "กระเป๋า" } as PropObject;
-const ready: ImageResource = { status: "ready", name: "ref.jpg", file: new File(["image"], "ref.jpg"), refUpdated: true };
+const ready: ImageResource = { status: "ready", name: "ref.jpg", file: new File(["image"], "ref.jpg"), revision: "ref-1", refUpdated: true };
 const [firstOutfit, plannedOutfit] = outfitImageKeys(lead);
 const keys = [firstOutfit, plannedOutfit, characterImageKey(caller._id), locationImageKey(location._id),
   locationImageKey(support._id), propImageKey(prop._id), propImageKey(other._id)];

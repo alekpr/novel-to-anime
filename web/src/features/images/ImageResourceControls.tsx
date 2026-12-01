@@ -14,21 +14,51 @@ export function hasUnattachedImage(slotKeys: readonly string[], resources: Episo
   return !resources.isLoading && !resources.loadFailed && slotKeys.some(key => !resources.references[key])
 }
 
-export function RefStatusBadges({ slotKeys, resources }: { slotKeys: string[]; resources: EpisodeImageResources }) {
-  if (resources.isLoading) return null
+function countRefStatuses(slotKeys: Iterable<string>, resources: EpisodeImageResources) {
   let ready = 0
   let pending = 0
   let missing = 0
   let unavailable = 0
   for (const key of slotKeys) {
     const reference = resources.references[key]
-    if (!reference) missing++
+    if (!reference) {
+      if (!resources.loadFailed) missing++
+    }
     else if (reference.status !== 'ready') unavailable++
     else if (reference.refUpdated) ready++
     else pending++
   }
+  return { ready, pending, missing, unavailable }
+}
+
+export function RefTabWarnings({ slotKeys, resources }: { slotKeys: string[]; resources: EpisodeImageResources }) {
+  if (resources.isLoading) return null
+  const { missing, pending } = countRefStatuses(new Set(slotKeys), resources)
+  return (
+    <>
+      {missing > 0 && (
+        <span className="inline-flex size-5 items-center justify-center rounded-full bg-orange-100 text-xs font-bold text-orange-800"
+          title={`ยังไม่ได้แนบรูป ${missing} รายการ`}>
+          <span aria-hidden="true">⚠</span>
+          <span className="sr-only">ยังไม่ได้แนบรูป {missing} รายการ</span>
+        </span>
+      )}
+      {pending > 0 && (
+        <span className="inline-flex size-5 items-center justify-center rounded-full bg-amber-100 text-xs font-bold text-amber-900"
+          title={`รออัปเดต Ref ${pending} รายการ`}>
+          <span aria-hidden="true">!</span>
+          <span className="sr-only">รออัปเดต Ref {pending} รายการ</span>
+        </span>
+      )}
+    </>
+  )
+}
+
+export function RefStatusBadges({ slotKeys, resources }: { slotKeys: string[]; resources: EpisodeImageResources }) {
+  if (resources.isLoading) return null
+  const { ready, pending, missing, unavailable } = countRefStatuses(slotKeys, resources)
   const items = [
-    { count: resources.loadFailed ? 0 : missing, icon: '⚠', text: 'ยังไม่ได้แนบรูป', color: 'border border-orange-400 bg-orange-100 text-orange-800 font-semibold' },
+    { count: missing, icon: '⚠', text: 'ยังไม่ได้แนบรูป', color: 'border border-orange-400 bg-orange-100 text-orange-800 font-semibold' },
     { count: unavailable, icon: '!', text: 'เปิดรูปไม่ได้', color: 'bg-red-50 text-red-700 font-medium' },
     { count: pending, icon: '!', text: 'รออัปเดต Ref', color: 'bg-amber-100 text-amber-900 font-medium' },
     { count: ready, icon: '✓', text: 'อัปเดต Ref แล้ว', color: 'bg-green-100 text-green-800 font-medium' },

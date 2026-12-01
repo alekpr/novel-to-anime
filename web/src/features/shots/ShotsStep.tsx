@@ -381,7 +381,12 @@ export function ShotsStep({ episodeId, episodeNumber, initialSceneId, imageResou
                 {selected && <span className="shrink-0 rounded bg-blue-950 px-1.5 py-0.5 text-xs text-white">กำลังเปิด</span>}
               </div>
               <div className="truncate">{sc.title}</div>
-              <div className={`text-xs ${selected ? 'text-blue-100' : 'text-gray-500'}`}>{sc.estDurationSec}s{sc.shotsApproved ? ' · อนุมัติแล้ว' : ''}</div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                <span className={selected ? 'text-blue-100' : 'text-gray-500'}>{sc.estDurationSec}s</span>
+                {sc.shotsApproved && (
+                  <span className="rounded-full bg-green-100 px-2 py-0.5 font-semibold text-green-800">อนุมัติแล้ว</span>
+                )}
+              </div>
             </button>
           )
         })}
@@ -451,7 +456,7 @@ export function ShotsStep({ episodeId, episodeNumber, initialSceneId, imageResou
         <AiLoadingBanner job={streamJob} pending={runS3.isPending} label="AI กำลังสร้าง Shots" />
         {episodeStatus?.counts.dialogueMissing && (
           <p role="status" className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-            ตอนนี้ยังไม่มีบทพูด เปิดช็อตที่มีตัวละครแล้วกดสร้างบทพูด จากนั้นตรวจและอนุมัติซีน
+            ตอนนี้ยังไม่มีบทพูด ถ้าต้นฉบับมีบท ให้กด “สร้างช็อตที่ยังขาด” เพื่อดึงบทเดิมมาใช้ หากต้องการเพิ่มบทใหม่ ให้เปิดช็อตแล้วกด “สร้างบทพูด”
           </p>
         )}
         {runS3.isError && <p role="alert" className="text-sm text-red-700">เริ่มงานไม่สำเร็จ กรุณาลองอีกครั้ง</p>}
@@ -492,7 +497,7 @@ export function ShotsStep({ episodeId, episodeNumber, initialSceneId, imageResou
 
         {selectedScene?.dramaBeat && (
           <SceneWardrobePicker key={`wardrobe-${selectedScene._id}`} scene={selectedScene} shots={shots} characters={imageResources.catalogChars}
-            referenceKeys={checkedReferences} referenceWardrobe={referenceWardrobe}
+            references={imageResources.references} referenceKeys={checkedReferences} referenceWardrobe={referenceWardrobe}
             mutationKey={detailsMutationKey} disabled={busy || loadingShots || referenceOverrides.size > 0}
             onSaved={() => refreshScene(selectedSceneId)} />
         )}
