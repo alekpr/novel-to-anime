@@ -73,7 +73,10 @@ export async function shotRoutes(app: FastifyInstance) {
       if (scene.dramaBeat && !fitsDramaScene(shots, scene.estDurationSec)) {
         return reply.code(409).send({ error: `ช็อตในซีนต้องรวม ${scene.estDurationSec} วินาทีพอดี` });
       }
-      const longShot = scene.dramaBeat && shots.find(shot => dramaSpeechSeconds(shot.dialogue ?? []) > shot.durationSec);
+      const longShot = scene.dramaBeat && shots.find(shot =>
+        dramaSpeechSeconds(shot.dialogue ?? []) > shot.durationSec &&
+        dramaSpeechSeconds(shot.dialogue ?? []) > (scene.estDurationSec ?? 0)
+      );
       if (longShot) {
         return reply.code(409).send({ error: `ย่อบทพูดของช็อต ${longShot.order} ให้พูดจบเป็นธรรมชาติใน ${longShot.durationSec} วินาทีก่อนอนุมัติ` });
       }

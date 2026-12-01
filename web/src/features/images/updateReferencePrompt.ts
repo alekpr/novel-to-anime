@@ -11,10 +11,21 @@ export const referenceUpdateKey = (projectId: string) => ['update-image-ref', pr
 
 export async function updateReferencePrompt(projectId: string, slotKey: string) {
   const { references } = await inspectImageWorkspace(projectId, [slotKey])
-  const ref = references[slotKey]
-  if (ref?.status !== 'ready') throw new Error('เปิดไฟล์ภาพอ้างอิงไม่ได้ กรุณาตรวจหรือเลือกภาพอีกครั้ง')
+  const local = references[slotKey]
+  let file: File
+  if (local?.status === 'ready' && local.source === 'local') {
+    file = local.file
+  } else {
+    const assets = await api.get<Array<{ key: string; name: string; url: string }>>(`/projects/${projectId}/reference-images`).then(r => r.data)
+    const asset = assets.find(item => item.key === slotKey)
+    if (!asset) throw new Error('เปิดไฟล์ภาพอ้างอิงไม่ได้ กรุณาตรวจหรือเลือกภาพอีกครั้ง')
+    const response = await fetch(asset.url)
+    if (!response.ok) throw new Error('โหลดไฟล์ภาพอ้างอิงไม่สำเร็จ')
+    const blob = await response.blob()
+    file = new File([blob], asset.name, { type: blob.type })
+  }
 
-  const bitmap = await createImageBitmap(ref.file).catch(() => {
+  const bitmap = await createImageBitmap(file).catch(() => {
     throw new Error('เบราว์เซอร์อ่านไฟล์ภาพนี้ไม่ได้ กรุณาเลือกภาพใหม่')
   })
   const canvas = document.createElement('canvas')

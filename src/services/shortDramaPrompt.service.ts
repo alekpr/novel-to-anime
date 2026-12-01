@@ -70,7 +70,7 @@ export type CharacterReference = {
   referenceWardrobe?: string;
   appearance?: { defaultOutfit?: string };
   outfits?: { name: string; outfitPrompt?: string; description?: string; referenceAppearance?: string }[];
-  voice?: { pitch?: string; timbre?: string; accent?: string };
+  voice?: { pitch?: string; timbre?: string; accent?: string; audioReference?: string };
 };
 export type PropReference = {
   _id: Types.ObjectId;
@@ -95,6 +95,7 @@ type ApprovedShot = {
   characterIds: Types.ObjectId[];
   propIds?: Types.ObjectId[];
   dialogue: { speakerId?: Types.ObjectId; lineTh?: string; tone?: string; reviewed?: boolean }[];
+  narration?: string | null;
 };
 
 export async function runShortDramaPrompt(scene: DramaScene) {
@@ -144,7 +145,7 @@ export async function runShortDramaPrompt(scene: DramaScene) {
       resourceKey: outfit
         ? outfitImageKeys({ ...character, _id: characterId })[character.outfits!.indexOf(outfit)]
         : characterImageKey(characterId),
-      description: [character.name, outfit?.referenceAppearance || character.appearanceBlock,
+      description: [outfit?.referenceAppearance || character.appearanceBlock,
         outfit?.outfitPrompt || outfit?.description || character.referenceWardrobe || character.appearance?.defaultOutfit].filter(Boolean).join(". "),
     };
   });
@@ -153,7 +154,7 @@ export async function runShortDramaPrompt(scene: DramaScene) {
     const location = locationsById.get(String(id));
     if (!location) throw new Error("มีสถานที่ในซีนที่ยังไม่อนุมัติ");
     references.push({ name: location.name, role: "location", resourceKey: locationImageKey(String(id)),
-      description: `${location.name}. ${location.locationBlock || location.description || ""}` });
+      description: location.locationBlock || location.description || "" });
   }
 
   const propIds = [...new Set(shots.flatMap(shot => (shot.propIds ?? []).map(String)))];
@@ -166,7 +167,7 @@ export async function runShortDramaPrompt(scene: DramaScene) {
     const prop = propsById.get(id);
     if (!prop) continue;
     references.push({ name: prop.name, role: "prop", resourceKey: propImageKey(id),
-      description: [prop.name, prop.visualPrompt || prop.description].filter(Boolean).join(". ") });
+      description: prop.visualPrompt || prop.description || "" });
     subjectForProp.set(id, references.length);
   }
 
@@ -197,6 +198,7 @@ export async function runShortDramaPrompt(scene: DramaScene) {
       const tone = [voice?.accent, voice?.pitch, voice?.timbre, line.tone].filter(Boolean).join(". ");
       return { subject, text: line.lineTh, tone };
     }),
+    narration: shot.narration,
   }));
 
   const { data } = await callStructured({
@@ -223,11 +225,18 @@ export async function runShortDramaPrompt(scene: DramaScene) {
     temperature: 0.2,
   });
 
+  // Resolve audio slots: characters ที่มี audioReference และมี picture slot ในคลิปนี้
+  const audioSlots = [...subjectForCharacter.entries()].flatMap(([charId, subjectN]) => {
+    const audioRef = charactersById.get(charId)?.voice?.audioReference;
+    return audioRef ? [{ imageIndex: subjectN, path: audioRef }] : [];
+  });
+
   const { prompt, references: referenceSlots } = assembleShortDramaH3({
     overview: data.overview,
     blocking: data.blocking,
     openingBlocking: continuing ? data.openingBlocking : undefined,
     soundAndEditing: data.soundAndEditing,
+    audioSlots: audioSlots.length ? audioSlots : undefined,
     references: references.map((reference, i) => ({ ...reference, description: data.references[i].description })),
     shots: approvedShots.map((shot, i) => ({
       durationSec: shot.durationSec,
@@ -242,6 +251,7 @@ export async function runShortDramaPrompt(scene: DramaScene) {
         delivery: data.shots[i].spokenDelivery[lineIndex].cue,
         actionDuringSpeech: data.shots[i].spokenDelivery[lineIndex].actionDuringSpeech,
       })),
+      voiceoverText: shot.narration?.trim() || undefined,
     })),
     aspectRatio: styleGuide?.aspectRatio,
     artStyle: styleGuide?.artStyle,

@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import type { EpisodeStatusResult } from '../../hooks/useEpisodeStatus'
-import { charactersApi, locationsApi, propsApi } from '../../lib/api'
+import { charactersApi, locationsApi, propsApi, referenceImagesApi } from '../../lib/api'
 import { characterImageKey, locationImageKey, outfitImageKeys, propImageKey } from '../../../../src/utils/imageReferenceKeys'
 export { characterImageKey, locationImageKey, outfitImageKeys, propImageKey }
 import {
@@ -41,8 +41,26 @@ export function useImageResources(projectId: string, bible: EpisodeStatusResult[
   const queryPrefix = ['image-workspace', projectId]
   const query = useQuery({
     queryKey: [...queryPrefix, keys],
-    queryFn: () => inspectImageWorkspace(projectId, keys),
-    enabled: enabled && supportsImageFolders,
+    queryFn: async () => {
+      const [local, server] = await Promise.all([
+        supportsImageFolders ? inspectImageWorkspace(projectId, keys) : Promise.resolve({
+          workspace: undefined, images: undefined, folderStatus: 'none' as const,
+          footagesStatus: 'none' as const, references: {},
+        }),
+        referenceImagesApi.list(projectId),
+      ])
+      return {
+        ...local,
+        references: {
+          ...local.references,
+          ...Object.fromEntries(server.filter(asset => keys.includes(asset.key)).map(asset => [asset.key, {
+            status: 'ready' as const, source: 'server' as const, name: asset.name,
+            url: asset.url, assetId: asset.id,
+          }])),
+        },
+      }
+    },
+    enabled,
     refetchInterval: query => query.state.data?.workspace ? 3000 : false,
     refetchOnMount: 'always',
     refetchOnWindowFocus: 'always',
@@ -55,7 +73,7 @@ export function useImageResources(projectId: string, bible: EpisodeStatusResult[
   const missing = keys.filter(key => references[key]?.status === 'missing').length
   const listsReady = !!allChars && !!allLocs && !!bible &&
     chars.length === bible.characterIds.length && locs.length === bible.locationIds.length
-  const complete = listsReady && keys.length > 0 && ready === keys.length && data?.folderStatus === 'ready'
+  const complete = listsReady && keys.length > 0 && ready === keys.length
 
   async function run(target: string, action: () => Promise<void>) {
     if (operation.current) return false
@@ -70,7 +88,9 @@ export function useImageResources(projectId: string, bible: EpisodeStatusResult[
       if (name !== 'AbortError') {
         setError({
           target,
-          message: name === 'NotAllowedError' || name === 'SecurityError'
+          message: name === 'InvalidModificationError'
+            ? 'โฟลเดอร์นี้ผูกกับโปรเจกต์อื่นแล้ว กรุณาเลือกหรือสร้างโฟลเดอร์งานของโปรเจกต์นี้'
+            : name === 'NotAllowedError' || name === 'SecurityError'
             ? 'เปิดไฟล์หรือโฟลเดอร์ไม่ได้ กรุณาอนุญาตให้เบราว์เซอร์เข้าถึง หรือลองเลือกใหม่'
             : 'บันทึกการเชื่อมโยงไม่สำเร็จ กรุณาตรวจไฟล์หรือโฟลเดอร์แล้วลองอีกครั้ง',
         })
@@ -105,8 +125,15 @@ export function useImageResources(projectId: string, bible: EpisodeStatusResult[
       await grantImageAccess(workspace.folder, 'readwrite')
       await workspace.folder.getDirectoryHandle('Footages', { create: true })
     }),
-    selectImage: (key: string) => data?.images && run(key, () => chooseImageReference(projectId, key, data.images!)),
-    removeImage: (key: string) => run(key, () => unlinkImageReference(projectId, key)),
+    selectImage: (key: string) => data?.images && run(key, async () => {
+      const file = await chooseImageReference(projectId, key, data.images!)
+      if (file) await referenceImagesApi.upload(projectId, key, file)
+    }),
+    removeImage: (key: string) => run(key, async () => {
+      const reference = references[key]
+      if (reference?.status === 'ready' && reference.source === 'server') await referenceImagesApi.delete(projectId, reference.assetId)
+      await unlinkImageReference(projectId, key)
+    }),
     reconnectImage: (key: string) => workspace?.references[key] && run(key, () => grantImageAccess(workspace.references[key], 'read')),
   }
 }

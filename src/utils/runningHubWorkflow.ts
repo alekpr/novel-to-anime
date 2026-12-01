@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_REFERENCE_IMAGES } from "./videoClipInputs.js";
+import { MAX_REFERENCE_IMAGES, type AudioSlot } from "./videoClipInputs.js";
 
 export const WorkflowId = z.string().trim().regex(/^\d{1,30}$/, "กรุณาใส่เลข Workflow ของ RunningHub");
 
@@ -9,7 +9,7 @@ const Graph = z.record(z.string(), z.object({
   _meta: z.object({ title: z.string().optional() }).passthrough().optional(),
 }).passthrough());
 type WorkflowGraph = z.infer<typeof Graph>;
-type WorkflowInput = { prompt: string; ratio: string; duration: number; imagePaths: string[]; audioPaths?: string[] };
+type WorkflowInput = { prompt: string; ratio: string; duration: number; imagePaths: string[]; audioSlots?: AudioSlot[] };
 type Overrides = { nodeId: string; fieldName: string; fieldValue: unknown }[];
 type WorkflowRequest = { nodeInfoList: Overrides } | { workflow: string };
 
@@ -71,7 +71,7 @@ function namedInputs(graph: WorkflowGraph) {
   }
 
   return (input: WorkflowInput): WorkflowRequest => {
-    if (input.audioPaths?.length) {
+    if (input.audioSlots?.length) {
       throw new Error("Workflow นี้ไม่รองรับเสียงอ้างอิง กรุณาใช้ Workflow ที่มีโหนด MiniMax H3 Reference to Video");
     }
     if (!imageList && (imageFields.length < input.imagePaths.length ||
@@ -114,11 +114,12 @@ function nativeH3Inputs(graph: WorkflowGraph, targetId: string) {
       workflow[id] = { class_type: "LoadImage", inputs: { image: file } };
       target[`ref_images.ref_image_${i}`] = [id, 0];
     });
-    (input.audioPaths ?? []).forEach((file, i) => {
+    (input.audioSlots ?? []).forEach(({ imageIndex, path }) => {
       while (Object.hasOwn(workflow, String(nodeNumber))) nodeNumber++;
       const id = String(nodeNumber++);
-      workflow[id] = { class_type: "LoadAudio", inputs: { audio: file } };
-      target[`ref_audios.ref_audio_${i}`] = [id, 0];
+      workflow[id] = { class_type: "LoadAudio", inputs: { audio: path } };
+      // ref_audio index ตรงกับ ref_image index (0-based) เพื่อให้ H3 จับคู่เสียงกับภาพตัวละครเดียวกัน
+      target[`ref_audios.ref_audio_${imageIndex - 1}`] = [id, 0];
     });
     return { workflow: JSON.stringify(workflow) };
   };

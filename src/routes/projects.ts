@@ -29,6 +29,7 @@ const CreateEpisodeBody = z.object({
   number: z.number().int().positive(),
   title: z.string().default(""),
   text: z.string().min(1),
+  replace: z.boolean().default(false),
 });
 
 export async function projectRoutes(app: FastifyInstance) {
@@ -126,10 +127,14 @@ export async function projectRoutes(app: FastifyInstance) {
     const body = CreateEpisodeBody.parse(req.body);
 
     const paragraphs = episodeParagraphs(body.text);
+    const existing = await Episode.findOne({ projectId: id, number: body.number }).select("_id").lean();
+    if (existing && !body.replace) {
+      return reply.code(409).send({ error: `EP${String(body.number).padStart(2, "0")} มีอยู่แล้ว ใช้ --replace เมื่อต้องการลบ Scenes/Shots เดิมและนำเข้าใหม่` });
+    }
 
     const episode = await withProjectActivity(id, async () => {
       // Clear the previous breakdown before re-importing an episode.
-      const oldEp = await Episode.findOne({ projectId: id, number: body.number }).select("_id").lean();
+      const oldEp = existing;
       if (oldEp) {
         const oldScenes = await Scene.find({ episodeId: oldEp._id }).select("_id").lean();
         const oldSceneIds = oldScenes.map(s => s._id);

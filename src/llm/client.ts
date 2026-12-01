@@ -205,7 +205,7 @@ export async function callStructured<T extends z.ZodTypeAny>(
   let currentMaxTokens = opts.maxTokens ?? 16000;
 
   for (let i = 0; i <= maxRetries; i++) {
-    const userContent = opts.user + (lastError && !lastError.startsWith("length:") ? `\n\nแก้ error ก่อนหน้า: ${lastError}` : "");
+    const userContent = opts.user + (lastError && !lastError.startsWith("length:") ? `\n\n---\nFix these validation errors before returning JSON:\n${lastError}` : "");
 
     let finishReason: string;
     let text: string;
@@ -302,7 +302,14 @@ export async function callStructured<T extends z.ZodTypeAny>(
       const data = opts.schema.parse(json);
       return { data, tokens: { in: totalIn, out: totalOut } };
     } catch (e: unknown) {
-      lastError = String(e instanceof Error ? e.message : e).slice(0, 500);
+      if (e && typeof e === "object" && "issues" in e && Array.isArray((e as any).issues)) {
+        const issues = (e as any).issues as Array<{ path: (string | number)[]; message: string }>;
+        lastError = issues.slice(0, 8).map(iss =>
+          `- ${iss.path.length ? iss.path.join(".") + ": " : ""}${iss.message}`
+        ).join("\n");
+      } else {
+        lastError = String(e instanceof Error ? e.message : e).slice(0, 600);
+      }
       console.warn(`[callStructured] attempt=${i} validation error:`, lastError);
     }
   }

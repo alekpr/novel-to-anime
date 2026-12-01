@@ -3,14 +3,14 @@ import { createReadStream } from "node:fs";
 import { mkdir, rename, rm, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { config } from "../config/index.js";
 import { callStructured } from "../llm/client.js";
 import { Character } from "../models/Character.js";
 import { Project } from "../models/Project.js";
 import { supportedReferenceAudio, MAX_REFERENCE_AUDIO_BYTES } from "../utils/videoClipInputs.js";
+import { characterVoiceReferenceDir, projectStoragePath, projectStorageRelative } from "../utils/projectStorage.js";
 
-const audioDir = (charId: string) => path.join(config.dataDir, "assets", "audio-ref", charId);
-const audioPath = (charId: string, ext: string) => path.join(audioDir(charId), `ref.${ext}`);
+const audioDir = (projectId: string, charId: string) => characterVoiceReferenceDir(projectId, charId);
+const audioPath = (projectId: string, charId: string, ext: string) => path.join(audioDir(projectId, charId), `ref.${ext}`);
 
 type Faction = { name: string; description: string; costumeDescription: string; costumePrompt: string };
 
@@ -204,13 +204,14 @@ Return JSON: { "outfits": [{ "name": "outfit name", "outfitPrompt": "...", "outf
     if (!file || typeof file === "string") return reply.code(400).send({ error: "กรุณาแนบไฟล์เสียงในฟิลด์ audio" });
     if (!supportedReferenceAudio(file.name, file.size)) return reply.code(422).send({ error: "ใช้ไฟล์ MP3, WAV, M4A, AAC, OGG หรือ FLAC ขนาดไม่เกิน 20 MB" });
     const ext = file.name.split(".").pop()!.toLowerCase();
-    const dest = audioPath(id, ext);
+    const projectId = String(char.projectId);
+    const dest = audioPath(projectId, id, ext);
     const partial = dest + ".partial";
     try {
-      await mkdir(audioDir(id), { recursive: true });
+      await mkdir(audioDir(projectId, id), { recursive: true });
       // ลบไฟล์เก่าทุก ext ก่อน
       for (const e of ["mp3","wav","m4a","aac","ogg","flac"]) {
-        await unlink(audioPath(id, e)).catch(() => {});
+        await unlink(audioPath(projectId, id, e)).catch(() => {});
       }
       const buf = Buffer.from(await file.arrayBuffer());
       const { writeFile } = await import("node:fs/promises");
@@ -220,7 +221,7 @@ Return JSON: { "outfits": [{ "name": "outfit name", "outfitPrompt": "...", "outf
       await rm(partial, { force: true }).catch(() => {});
       return reply.code(500).send({ error: "บันทึกไฟล์เสียงไม่สำเร็จ" });
     }
-    const ref = `audio-ref/${id}/ref.${ext}`;
+    const ref = projectStorageRelative(projectId, "audio", "voice-references", id, `ref.${ext}`);
     await Character.findByIdAndUpdate(id, { $set: { "voice.audioReference": ref } });
     return { audioReference: ref };
   });
@@ -229,7 +230,7 @@ Return JSON: { "outfits": [{ "name": "outfit name", "outfitPrompt": "...", "outf
     const { id } = req.params as { id: string };
     const char = await Character.findById(id).select("voice").lean() as any;
     if (!char?.voice?.audioReference) return reply.code(404).send({ error: "ไม่พบไฟล์เสียงอ้างอิง" });
-    const file = path.join(config.dataDir, "assets", char.voice.audioReference);
+    const file = projectStoragePath(char.voice.audioReference);
     try {
       const { size } = await stat(file);
       const ext = path.extname(file).slice(1).toLowerCase();
@@ -244,7 +245,7 @@ Return JSON: { "outfits": [{ "name": "outfit name", "outfitPrompt": "...", "outf
     const { id } = req.params as { id: string };
     const char = await Character.findById(id).select("voice").lean() as any;
     if (!char?.voice?.audioReference) return reply.code(404).send({ error: "ไม่พบไฟล์เสียงอ้างอิง" });
-    const file = path.join(config.dataDir, "assets", char.voice.audioReference);
+    const file = projectStoragePath(char.voice.audioReference);
     await rm(file, { force: true }).catch(() => {});
     await Character.findByIdAndUpdate(id, { $unset: { "voice.audioReference": "" } });
     return { deleted: true };

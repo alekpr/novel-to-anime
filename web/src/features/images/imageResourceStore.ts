@@ -13,7 +13,9 @@ export type ImageWorkspace = {
 }
 
 export type ImageResource = { name: string } & (
-  { status: 'ready'; file: File } | { status: 'missing' | 'permission' | 'unavailable' }
+  { status: 'ready'; source: 'local'; file: File; url?: never; assetId?: never } |
+  { status: 'ready'; source: 'server'; url: string; assetId: string; file?: never } |
+  { status: 'missing' | 'permission' | 'unavailable' }
 )
 
 export type ImageWorkspaceStatus = {
@@ -35,6 +37,7 @@ type LocalPickers = Window & {
 }
 
 const storeName = 'workspaces'
+const projectMarker = '.novel-to-anime-project.json'
 const pickers = window as LocalPickers
 export const supportsImageFolders = !!(pickers.showDirectoryPicker && pickers.showOpenFilePicker)
 
@@ -115,7 +118,7 @@ export async function inspectImageWorkspace(projectId: string, keys: readonly st
       if (!handle) return []
       return (async (): Promise<[string, ImageResource]> => {
         try {
-          return [key, { status: 'ready', name: handle.name, file: await handle.getFile() }]
+          return [key, { status: 'ready', source: 'local', name: handle.name, file: await handle.getFile() }]
         } catch (error) {
           return [key, { status: accessStatus(error), name: handle.name }]
         }
@@ -142,6 +145,21 @@ export async function chooseImageWorkspace(projectId: string, newFolderName?: st
     : parent
   await folder.getDirectoryHandle('Images', { create: true })
   await folder.getDirectoryHandle('Footages', { create: true })
+  const marker = await folder.getFileHandle(projectMarker, { create: true })
+  const existing = await marker.getFile().then(file => file.text())
+  if (existing.trim()) {
+    try {
+      const mapped = JSON.parse(existing) as { projectId?: string }
+      if (mapped.projectId && mapped.projectId !== projectId) {
+        throw new DOMException('Folder belongs to another project', 'InvalidModificationError')
+      }
+    } catch (error) {
+      if (error instanceof DOMException) throw error
+      throw new DOMException('Invalid project folder marker', 'InvalidModificationError')
+    }
+  }
+  const writable = await marker.createWritable()
+  await new Blob([JSON.stringify({ projectId, version: 1 }, null, 2) + '\n'], { type: 'application/json' }).stream().pipeTo(writable)
   const saved = await getWorkspace(projectId)
   const sameFolder = saved ? await saved.folder.isSameEntry(folder) : false
   await updateWorkspace(projectId, stored => ({
@@ -161,10 +179,11 @@ export async function chooseImageReference(projectId: string, key: string, image
     } }],
   })
   if (!handle) return
-  await handle.getFile()
+  const file = await handle.getFile()
   await updateWorkspace(projectId, stored => stored && ({
     ...stored, references: { ...stored.references, [key]: handle },
   }))
+  return file
 }
 
 export function unlinkImageReference(projectId: string, key: string) {

@@ -101,7 +101,7 @@ export function RunningHubClip(
   const needed = slots.filter(slot => !slot.key || resources.references[slot.key]?.status !== 'ready')
   const unsupported = slots.filter(slot => {
     const ref = slot.key ? resources.references[slot.key] : undefined
-    return ref?.status === 'ready' && !supportedReferenceImage(ref.file.name, ref.file.size)
+    return ref?.status === 'ready' && ref.source === 'local' && !supportedReferenceImage(ref.file.name, ref.file.size)
   })
   const ratio = projectRatio ?? videoRatio(clip.videoPrompt) ?? (scene.dramaBeat ? '9:16' : undefined)
   const validSlots = isOptimized || validPictureSlots(clip.videoPrompt, slots)

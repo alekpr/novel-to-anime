@@ -21,7 +21,11 @@ import { propRoutes } from "./routes/props.js";
 import { optimizeRoutes } from "./routes/optimize.js";
 import { runningHubRoutes } from "./routes/runningHub.js";
 import { imageReferenceRoutes } from "./routes/imageReferences.js";
+import { referenceImageRoutes } from "./routes/referenceImages.js";
+import { projectWorkspaceRoutes } from "./routes/projectWorkspace.js";
+import { migrateProjectStorage } from "./services/projectStorageMigration.service.js";
 import { elevenLabsRoutes } from "./routes/elevenlabs.js";
+import { runStorageCleanup, startStorageCleanupScheduler } from "./services/storageCleanup.service.js";
 
 const ALLOWED_ORIGINS = [
   `http://localhost:${config.port}`,
@@ -35,7 +39,7 @@ const ALLOWED_ORIGINS = [
 export async function buildApp() {
   const apiRequests = new WeakSet<object>();
   const app = Fastify({
-    logger: { transport: { target: "pino-pretty" } },
+    logger: { level: "warn", transport: { target: "pino-pretty" } },
     rewriteUrl: req => {
       const url = req.url ?? "/";
       if (url.startsWith("/api/")) apiRequests.add(req);
@@ -73,9 +77,11 @@ export async function buildApp() {
   app.register(optimizeRoutes);
   app.register(runningHubRoutes);
   app.register(imageReferenceRoutes);
+  app.register(referenceImageRoutes);
+  app.register(projectWorkspaceRoutes);
   app.register(elevenLabsRoutes);
   app.register(import("@fastify/static").then(m => m.default), {
-    root: path.join(config.dataDir, "assets"),
+    root: path.join(config.dataDir, "projects"),
     prefix: "/generated-videos/",
     decorateReply: false,
   });
@@ -101,15 +107,18 @@ export async function buildApp() {
 
 async function main() {
   // สร้างโฟลเดอร์ data/ ถ้ายังไม่มี
-  for (const dir of ["assets", "exports", "backups", "logs"]) {
+  for (const dir of ["projects", "backups", "logs", "cache"]) {
     fs.mkdirSync(`${config.dataDir}/${dir}`, { recursive: true });
   }
 
   await connectDb();
+  await migrateProjectStorage();
+  await runStorageCleanup();
   await resyncOnStartup();
 
   const app = await buildApp();
   await app.listen({ host: config.host, port: config.port });
+  startStorageCleanupScheduler();
 }
 
 main().catch((err) => {

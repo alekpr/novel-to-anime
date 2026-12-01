@@ -27,6 +27,19 @@ function FootagePlayer({ file, clipCode }: { file: File; clipCode: string }) {
   )
 }
 
+function ServerFootagePlayer({ jobId, index, clipCode }: { jobId: string; index: number; clipCode: string }) {
+  const [failed, setFailed] = useState(false)
+  const src = `/api/runninghub/jobs/${encodeURIComponent(jobId)}/footage/${index}`
+  return (
+    <>
+      <video controls playsInline preload="metadata" src={src} aria-label={`ตัวอย่างวิดีโอ ${clipCode}`}
+        onError={() => setFailed(true)} onLoadedMetadata={() => setFailed(false)} hidden={failed}
+        className="mx-auto max-h-[70dvh] w-full rounded-lg bg-slate-950" />
+      {failed && <p role="alert" className="text-sm text-red-700">เปิดตัวอย่างวิดีโอจาก Project Storage ไม่สำเร็จ</p>}
+    </>
+  )
+}
+
 export function RunningHubFootage({ projectId, sceneCode, clipCode, jobId, index, resources, visible, onImages }: {
   projectId: string; sceneCode: string; clipCode: string; jobId: string; index: number;
   resources: EpisodeImageResources; visible: boolean; onImages: () => void;
@@ -56,6 +69,7 @@ export function RunningHubFootage({ projectId, sceneCode, clipCode, jobId, index
           {resources.error?.target === 'footages' && <p role="alert">{resources.error.message}</p>}
         </div>
       )}
+      {!footage.data && <ServerFootagePlayer jobId={jobId} index={index} clipCode={clipCode} />}
       {ready && footage.isFetching && !footage.data && <p role="status" className="text-sm text-blue-700">กำลังบันทึกวิดีโอลง Footages…</p>}
       {footage.isError && (
         <p role="alert" className="text-sm text-red-700">

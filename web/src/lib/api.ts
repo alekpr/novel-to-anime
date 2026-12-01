@@ -20,6 +20,7 @@ export interface Project {
   genre?: string
   createdAt: string
   deletionPending?: boolean
+  narratorVoiceId?: string | null
   storySource?: { mode: 'story' | 'outline'; episodeCount: number }
   styleGuide?: {
     artStyle?: string
@@ -35,6 +36,10 @@ export type CreateProjectInput = {
   genre?: string
   storySource?: NonNullable<Project['storySource']> & { text: string }
 }
+
+export type CreatePropInput = Pick<PropObject, 'name'> & Partial<
+  Pick<PropObject, 'aliases' | 'category' | 'description' | 'visualPrompt' | 'significance' | 'ownedBy' | 'episodes' | 'status'>
+>
 
 export interface Episode {
   _id: string
@@ -101,6 +106,18 @@ export interface Location {
   episodes: number[]
 }
 
+export interface ReferenceImageAsset {
+  id: string
+  projectId: string
+  key: string
+  name: string
+  mimeType: string
+  size: number
+  checksum?: string
+  url: string
+  updatedAt: string
+}
+
 export interface Scene {
   _id: string
   projectId: string
@@ -120,8 +137,8 @@ export interface Scene {
   }
   clips?: Clip[]
   status: 'draft' | 'approved'
-  characterIds: string[]
-  locationId?: string
+  characterIds: (string | { _id: string; name: string; role?: Character['role'] })[]
+  locationId?: string | { _id: string; name: string }
   sourceRange?: { fromParagraph: number; toParagraph: number }
 }
 
@@ -140,6 +157,7 @@ export interface Shot {
   characterIds?: (string | { _id: string; name: string })[]
   emotion?: string
   direction?: { blocking: string; performance: string; cut: string; backgroundActivity: string }
+  narration?: string | null
   dialogue: { speakerId?: string | { _id: string; name: string }; lineTh: string; tone?: string; source: 'original' | 'generated'; reviewed: boolean }[]
 }
 
@@ -180,8 +198,10 @@ export const projectsApi = {
   list: () => api.get<Project[]>('/projects').then(r => r.data),
   create: (data: CreateProjectInput) => api.post<Project>('/projects', data).then(r => r.data),
   rename: (id: string, title: string) => api.patch<Project>(`/projects/${id}`, { title }).then(r => r.data),
-  updateSettings: (id: string, styleGuide: NonNullable<Project['styleGuide']>) =>
-    api.patch<Project>(`/projects/${id}`, { styleGuide }).then(r => r.data),
+  updateSettings: (id: string, settings: NonNullable<Project['styleGuide']> & { narratorVoiceId?: string | null }) => {
+    const { narratorVoiceId, ...styleGuide } = settings
+    return api.patch<Project>(`/projects/${id}`, { styleGuide, ...(narratorVoiceId !== undefined && { narratorVoiceId }) }).then(r => r.data)
+  },
   delete: (id: string) => api.delete<{ deleted: true }>(`/projects/${id}`, { data: { confirm: true } }).then(r => r.data),
 }
 
@@ -193,6 +213,8 @@ export const episodesApi = {
   get: (id: string) => api.get<Episode>(`/episodes/${id}`).then(r => r.data),
   runStage: (id: string, stage: string, opts?: { targetDurationSec?: number | null }) =>
     api.post<{ jobId: string }>(`/episodes/${id}/run/${stage}`, opts ?? {}).then(r => r.data.jobId),
+  generateShots: (id: string, skipExisting = false) =>
+    api.post<{ jobId: string; skipped: number; total: number }>(`/episodes/${id}/generate-shots`, {}, { params: { skipExisting } }).then(r => r.data),
 }
 
 // Characters
@@ -227,9 +249,22 @@ export const factionsApi = {
 // Props
 export const propsApi = {
   list: (projectId: string) => api.get<PropObject[]>(`/projects/${projectId}/props`).then(r => r.data),
+  create: (projectId: string, data: CreatePropInput) => api.post<PropObject>(`/projects/${projectId}/props`, data).then(r => r.data),
   update: (id: string, data: Partial<PropObject>) => api.patch<PropObject>(`/props/${id}`, data).then(r => r.data),
   approve: (id: string) => api.post<PropObject>(`/props/${id}/approve`).then(r => r.data),
   delete: (id: string) => api.delete(`/props/${id}`).then(r => r.data),
+}
+
+export const referenceImagesApi = {
+  list: (projectId: string) => api.get<ReferenceImageAsset[]>(`/projects/${projectId}/reference-images`).then(r => r.data),
+  upload: (projectId: string, key: string, file: File) => {
+    const form = new FormData()
+    form.set('key', key)
+    form.set('image', file)
+    return api.post<ReferenceImageAsset>(`/projects/${projectId}/reference-images`, form).then(r => r.data)
+  },
+  delete: (projectId: string, assetId: string) =>
+    api.delete<{ deleted: true }>(`/projects/${projectId}/reference-images/${assetId}`).then(r => r.data),
 }
 
 // Locations
@@ -247,6 +282,16 @@ export const scenesApi = {
   update: (id: string, data: Partial<Scene>) => api.patch<Scene>(`/scenes/${id}`, data).then(r => r.data),
 }
 
+// Voiceover
+export const voiceoverApi = {
+  getLines: (sceneId: string) =>
+    api.get<{ lines: { shotNum: number; startSec: number; endSec: number; text: string }[]; narratorVoiceId: string | null }>(`/scenes/${sceneId}/voiceover-lines`).then(r => r.data),
+  generateAudio: (sceneId: string, opts?: { stability?: number; similarityBoost?: number; style?: number }) =>
+    api.post<{ results: { shotNum: number; text: string; filePath: string }[] }>(`/scenes/${sceneId}/generate-voiceover-audio`, opts ?? {}).then(r => r.data.results),
+  setNarratorVoice: (projectId: string, voiceId: string) =>
+    api.patch<Project>(`/projects/${projectId}`, { narratorVoiceId: voiceId }).then(r => r.data),
+}
+
 // Shots
 export const shotApprovalKey = (episodeId: string) => ['approve-scene-shots', episodeId]
 
@@ -261,8 +306,8 @@ export const shotsApi = {
     shotCount: number
     promptStatus: 'updated' | 'unchanged' | 'failed'
     promptError?: string
-  }>(`/scenes/${sceneId}/approve-shots`).then(r => r.data),
-  generateForScene: (sceneId: string) => api.post(`/scenes/${sceneId}/generate-shots`).then(r => r.data),
+  }>(`/scenes/${sceneId}/approve-shots`, {}).then(r => r.data),
+  generateForScene: (sceneId: string) => api.post(`/scenes/${sceneId}/generate-shots`, {}).then(r => r.data),
 }
 
 // Jobs
@@ -273,15 +318,42 @@ export const jobsApi = {
 // Prompts / Clips
 export const promptsApi = {
   generateScene: (sceneId: string) =>
-    api.post(`/scenes/${sceneId}/generate-prompt`).then(r => r.data),
-  generateAll: (episodeId: string) =>
-    api.post<{ total: number; results: { sceneCode: string; clipCount: number; errors: string[] }[] }>(
-      `/episodes/${episodeId}/generate-all-prompts`).then(r => r.data),
+    api.post(`/scenes/${sceneId}/generate-prompt`, {}).then(r => r.data),
+  generateAll: (episodeId: string, skipExisting = false) =>
+    api.post<{ total: number; skipped: number; results: { sceneCode: string; clipCount: number; errors: string[] }[] }>(
+      `/episodes/${episodeId}/generate-all-prompts`, {}, { params: { skipExisting } }).then(r => r.data),
   getClips: (sceneId: string) =>
     api.get<{ clips: Clip[] }>(`/scenes/${sceneId}/clips`).then(r => r.data),
   reviseClip: (sceneId: string, clipCode: string, input: { comment: string; promptVersion: number; sourceJobId: string }) =>
     api.post<Pick<Clip, 'videoPrompt' | 'promptVersion' | 'promptRevision'>>(
       `/scenes/${sceneId}/clips/${encodeURIComponent(clipCode)}/revise-prompt`, input).then(r => r.data),
+}
+
+// Export
+export const exportApi = {
+  downloadZip: (episodeId: string) => `/api/episodes/${episodeId}/export-zip`,
+}
+
+export interface VideoStorageStatus {
+  diskPercent: number
+  level: 'normal' | 'warning' | 'critical'
+  localFiles: number
+  localBytes: number
+  protectedLatest: number
+  deletedOutputs: number
+  nextCleanupAt: string | null
+  policy: {
+    oldTakeDays: number
+    exportedDays: number
+    exportedWithoutWorkspaceDays: number
+    failedDays: number
+    warningPercent: number
+    criticalPercent: number
+  }
+}
+
+export const storageApi = {
+  status: (projectId: string) => api.get<VideoStorageStatus>(`/projects/${projectId}/storage-status`).then(r => r.data),
 }
 
 // Optimize (S7)
@@ -353,6 +425,7 @@ export interface ElevenLabsVoice {
   labels?: Record<string, string>
 }
 export interface ElevenLabsLine {
+  lineIndex: number
   shotNum: number
   startSec: number
   endSec: number
@@ -362,6 +435,7 @@ export interface ElevenLabsLine {
   text: string
   tone?: string
   availableTags: string[]
+  filePath?: string
 }
 export interface ElevenLabsSpeaker {
   name: string
@@ -375,7 +449,7 @@ export const elevenLabsApi = {
   getLines: (sceneId: string) =>
     api.get<{ lines: ElevenLabsLine[]; speakers: ElevenLabsSpeaker[] }>(`/scenes/${sceneId}/elevenlabs-lines`).then(r => r.data),
   generateAudio: (sceneId: string, opts?: { stability?: number; similarityBoost?: number; style?: number }) =>
-    api.post<{ results: { speakerName: string; shotNum: number; text: string; filePath: string }[] }>(
+    api.post<{ results: { lineIndex: number; speakerName: string; shotNum: number; text: string; prompt: string; filePath: string }[] }>(
       `/scenes/${sceneId}/generate-elevenlabs-audio`, opts ?? {}).then(r => r.data.results),
 }
 

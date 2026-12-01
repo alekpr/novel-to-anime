@@ -9,7 +9,7 @@ import { AiLoadingBanner } from '../../components/AiLoadingBanner'
 import { JobProgressPanel } from '../../components/JobProgressPanel'
 import { SourceTextPane } from '../../components/SourceTextPane'
 import { useJobProgress } from '../../hooks/useJobProgress'
-import { episodesApi, scenesApi } from '../../lib/api'
+import { charactersApi, episodesApi, locationsApi, scenesApi } from '../../lib/api'
 import type { Scene } from '../../lib/api'
 
 const MOODS = ['neutral', 'tense', 'romantic', 'sad', 'happy', 'mysterious', 'comedic', 'epic']
@@ -22,17 +22,33 @@ function SceneEditModal({ scene, onClose }: { scene: Scene; onClose: () => void 
     mood: scene.mood,
     estDurationSec: scene.estDurationSec,
     timeOfDay: (scene as any).timeOfDay ?? '',
+    locationId: typeof scene.locationId === 'object' ? scene.locationId._id : (scene.locationId ?? ''),
+    characterIds: scene.characterIds.map(character => typeof character === 'object' ? character._id : character),
+  })
+
+  const { data: locations = [] } = useQuery({
+    queryKey: ['locations', scene.projectId],
+    queryFn: () => locationsApi.list(scene.projectId),
+  })
+  const { data: characters = [] } = useQuery({
+    queryKey: ['characters', scene.projectId],
+    queryFn: () => charactersApi.list(scene.projectId),
   })
 
   const update = useMutation({
-    mutationFn: () => scenesApi.update(scene._id, form),
+    mutationFn: () => {
+      const data = scene.dramaBeat
+        ? Object.fromEntries(Object.entries(form).filter(([key]) => key !== 'estDurationSec'))
+        : form
+      return scenesApi.update(scene._id, data)
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['scenes', scene.episodeId] })
       onClose()
     },
   })
 
-  const set = (k: string, v: string | number) => setForm(f => ({ ...f, [k]: v }))
+  const set = (k: string, v: string | number | string[]) => setForm(f => ({ ...f, [k]: v }))
 
   return (
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50" onClick={onClose}>
@@ -91,6 +107,41 @@ function SceneEditModal({ scene, onClose }: { scene: Scene; onClose: () => void 
               />
             </div>
           </div>
+          <div>
+            <label className="text-xs text-gray-500 mb-1 block">สถานที่ (Location)</label>
+            <select
+              className="w-full border rounded px-3 py-2 text-sm"
+              value={form.locationId}
+              onChange={e => set('locationId', e.target.value)}
+            >
+              <option value="">— ไม่ระบุ —</option>
+              {locations.filter(l => l.status === 'approved').map(l => (
+                <option key={l._id} value={l._id}>{l.name}</option>
+              ))}
+            </select>
+          </div>
+          <fieldset>
+            <legend className="text-xs text-gray-500 mb-1">ตัวละครใน Scene</legend>
+            <div className="max-h-44 overflow-y-auto rounded border bg-gray-50 p-2 grid grid-cols-2 gap-1">
+              {characters.map(character => {
+                const checked = form.characterIds.includes(character._id)
+                return (
+                  <label key={character._id} className="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-white">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => set('characterIds', checked
+                        ? form.characterIds.filter(id => id !== character._id)
+                        : [...form.characterIds, character._id])}
+                    />
+                    <span>{character.name}</span>
+                    {character.status !== 'approved' && <span className="text-xs text-orange-600">draft</span>}
+                  </label>
+                )
+              })}
+              {characters.length === 0 && <span className="col-span-2 text-xs text-gray-400">ยังไม่มีตัวละครใน Story Bible</span>}
+            </div>
+          </fieldset>
         </div>
 
         <div className="flex justify-end gap-2 pt-2">
@@ -168,6 +219,7 @@ function SceneCard({ scene, onClick, selected, onEdit }: { scene: Scene; onClick
       )}
       <div className="flex gap-2 text-xs text-gray-400">
         <span>👥 {scene.characterIds.length} ตัวละคร</span>
+        {scene.locationId && typeof scene.locationId === 'object' && <span>📍 {scene.locationId.name}</span>}
         {scene.shotCount && <span>🎬 {scene.shotCount} shots</span>}
       </div>
     </div>

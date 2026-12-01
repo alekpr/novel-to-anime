@@ -12,9 +12,14 @@ import { Project } from "../models/Project.js";
 import { Scene } from "../models/Scene.js";
 import { Shot } from "../models/Shot.js";
 import { Workflow } from "../models/Workflow.js";
+import { projectStorageRoot } from "../utils/projectStorage.js";
 
 const deletingProjects = new Set<string>();
 const activeOperations = new Map<string, number>();
+
+export function isProjectActivityActive(projectId: string) {
+  return activeOperations.has(projectId.toLowerCase());
+}
 
 export class ProjectActivityError extends Error {
   constructor(readonly statusCode: number, message: string) {
@@ -60,17 +65,11 @@ async function removeProjectFiles(key: string): Promise<void> {
   const dataRoot = await realpath(config.dataDir).catch(ignoreMissing);
   if (!dataRoot) return;
 
-  const projectDirectories: string[] = [];
-  for (const folder of ["assets", "exports"]) {
-    const directory = path.join(dataRoot, folder);
-    const stats = await lstat(directory).catch(ignoreMissing);
-    if (!stats) continue;
-    if (!stats.isDirectory()) throw new Error(`Expected an app storage directory at ${directory}`);
-    projectDirectories.push(path.join(directory, key));
-  }
-  for (const directory of projectDirectories) {
-    await rm(directory, { recursive: true, force: true });
-  }
+  const projects = path.join(dataRoot, "projects");
+  const stats = await lstat(projects).catch(ignoreMissing);
+  if (!stats) return;
+  if (!stats.isDirectory()) throw new Error(`Expected an app storage directory at ${projects}`);
+  await rm(projectStorageRoot(key), { recursive: true, force: true });
 }
 
 export async function deleteProjectData(projectId: Types.ObjectId): Promise<void> {

@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import api from '../../lib/api'
+import api, { exportApi } from '../../lib/api'
 
 interface Props { episodeId: string }
 
@@ -99,6 +99,27 @@ export function ExportStep({ episodeId }: Props) {
         {!qa && !qaLoading && (
           <div className="text-sm text-gray-400">กดปุ่ม "ตรวจสอบ" เพื่อรัน QA</div>
         )}
+      </div>
+
+      {/* Export ZIP */}
+      <div className="border rounded-lg p-4 space-y-3 border-green-200 bg-green-50">
+        <div>
+          <h3 className="font-medium text-green-800">📦 Export Package (ZIP)</h3>
+          <p className="text-xs text-green-700 mt-0.5">รวม video version ล่าสุด, BGM, เสียงพากย์, subtitle และ guide การใช้งาน</p>
+        </div>
+        <div className="text-xs text-green-700 space-y-0.5">
+          <p>📁 <span className="font-mono">videos/</span> — วิดีโอ version ล่าสุดของแต่ละ scene</p>
+          <p>🎵 <span className="font-mono">bgm/</span> — เพลงประกอบแยก cue (ถ้า generate แล้ว)</p>
+          <p>🎙 <span className="font-mono">dialogue/</span> — เสียงพากย์ ElevenLabs (ถ้ามี)</p>
+          <p>📝 <span className="font-mono">subtitles/</span> — ซับไตเติล .srt (ถ้า prompt พร้อม)</p>
+          <p>📖 <span className="font-mono">guide.md</span> — คู่มือการใช้งานและ prompt reference</p>
+        </div>
+        <button
+          onClick={() => { window.location.href = exportApi.downloadZip(episodeId) }}
+          className="px-5 py-2 bg-green-600 text-white rounded hover:bg-green-700"
+        >
+          ⬇ Download ZIP Package
+        </button>
       </div>
 
       {/* Export */}

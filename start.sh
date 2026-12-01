@@ -21,6 +21,8 @@ if [ ! -f dist/server.js ] || [ ! -f web/dist/index.html ]; then
   npm run build
 fi
 
-# 4) เปิดเบราว์เซอร์แล้วรันเซิร์ฟเวอร์
-( sleep 2; open "http://localhost:3000" ) &
+# 4) เปิดเบราว์เซอร์แล้วรันเซิร์ฟเวอร์ (production ใช้ port จาก .env)
+APP_PORT="$(sed -n 's/^PORT=//p' .env 2>/dev/null | tail -n 1)"
+APP_PORT="${APP_PORT:-4101}"
+( sleep 2; open "http://127.0.0.1:${APP_PORT}" ) &
 exec caffeinate -i node dist/server.js

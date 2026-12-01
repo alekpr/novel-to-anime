@@ -9,7 +9,7 @@ const factionSchema = new Schema({
 }, { _id: false });
 
 const styleGuideSchema = new Schema({
-  artStyle: { type: String, default: "anime cel-shaded" },
+  artStyle: { type: String, default: "cinematic live-action" },
   aspectRatio: { type: String, default: "16:9" },
   targetVideoModel: { type: String, default: "minimax-h3" },
   promptPrefix: { type: String, default: "DY" },
@@ -60,6 +60,8 @@ const projectSchema = new Schema({
   videoModel: { type: videoModelSchema, default: () => ({}) },
   clipPolicy: { type: clipPolicySchema, default: () => ({}) },
   dialoguePolicy: { type: dialoguePolicySchema, default: () => ({}) },
+  narratorVoiceId: { type: String, default: null },
+  workspacePath: { type: String, trim: true, select: false, default: null },
 }, { timestamps: true });
 
 export const Project = model("Project", projectSchema);

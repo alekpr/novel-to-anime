@@ -109,6 +109,12 @@ function ShotRow({ shot, onUpdated, range, disabled }: {
               <dt className="font-medium">Background Activity</dt><dd>{shot.direction.backgroundActivity}</dd>
             </dl>
           )}
+          {shot.narration && (
+            <div className="rounded bg-indigo-50 border border-indigo-200 px-3 py-2 space-y-0.5">
+              <p className="text-xs font-medium text-indigo-700">🎤 Voiceover</p>
+              <p className="text-sm text-indigo-900">{shot.narration}</p>
+            </div>
+          )}
           {shot.dialogue.length > 0 && (
             <div className="space-y-1.5">
               <div className="flex justify-between items-center">
@@ -158,6 +164,7 @@ export function ShotsStep({ episodeId, initialSceneId }: Props) {
   const jobIdRef = useRef<string | null>(null)
   const [filterUnreviewed, setFilterUnreviewed] = useState(false)
   const [showSource, setShowSource] = useState(false)
+  const [skipExisting, setSkipExisting] = useState(false)
   const streamJob = useJobProgress(jobId)
 
   const { data: scenes = [] } = useQuery({
@@ -170,8 +177,8 @@ export function ShotsStep({ episodeId, initialSceneId }: Props) {
     enabled: !!selectedSceneId,
   })
   const runS3 = useMutation({
-    mutationFn: () => episodesApi.runStage(episodeId, 'S3'),
-    onSuccess: (id) => { jobIdRef.current = id; setJobId(id) },
+    mutationFn: () => episodesApi.generateShots(episodeId, skipExisting),
+    onSuccess: (r) => { jobIdRef.current = r.jobId; setJobId(r.jobId) },
   })
   const genScene = useMutation({
     mutationFn: (sceneId: string) => shotsApi.generateForScene(sceneId),
@@ -255,6 +262,11 @@ export function ShotsStep({ episodeId, initialSceneId }: Props) {
                 📄 ต้นฉบับ
               </button>
             )}
+            <label className="flex items-center gap-1.5 text-sm text-gray-600 cursor-pointer select-none">
+              <input type="checkbox" className="accent-blue-600" checked={skipExisting}
+                onChange={e => setSkipExisting(e.target.checked)} disabled={busy} />
+              ข้ามซีนที่มี shots แล้ว
+            </label>
             <button onClick={() => runS3.mutate()} disabled={busy}
               className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-40">
               {isGenerating && !genScene.isPending ? '⏳ กำลังสร้าง…' : '🤖 สร้าง Shots ทั้งหมด'}

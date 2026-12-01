@@ -53,10 +53,11 @@ export async function promptRoutes(app: FastifyInstance) {
   // สร้าง prompt ทุก scene ของ episode พร้อมกัน (concurrency 2)
   app.post("/episodes/:id/generate-all-prompts", async (req, reply) => {
     const { id } = req.params as { id: string };
+    const { skipExisting } = (req.query as { skipExisting?: string });
     const ep = await Episode.findById(id).lean();
     if (!ep) return reply.code(404).send({ error: "Episode not found" });
 
-    const scenes = await Scene.find({ episodeId: id }).select("_id sceneCode dramaBeat shotsApproved estDurationSec").sort({ order: 1 }).lean();
+    const scenes = await Scene.find({ episodeId: id }).select("_id sceneCode dramaBeat shotsApproved estDurationSec clips").sort({ order: 1 }).lean();
     if (scenes.length === 0) return reply.code(400).send({ error: "No scenes found" });
     if (hasInvalidDramaScenes(scenes)) return reply.code(409).send({ error: DRAMA_REPLAN_MESSAGE });
 
@@ -67,9 +68,13 @@ export async function promptRoutes(app: FastifyInstance) {
       return reply.code(409).send({ error: DRAMA_DIALOGUE_REQUIRED });
     }
 
+    const toProcess = skipExisting === "true"
+      ? scenes.filter(scene => !(scene as any).clips?.some((c: any) => c.videoPrompt && !c.stale))
+      : scenes;
+
     // รัน concurrency 2 เพื่อไม่ให้ rate limit
     const results: { sceneCode: string; clipCount: number; errors: string[] }[] = [];
-    const queue = [...scenes];
+    const queue = [...toProcess];
     async function worker() {
       while (queue.length > 0) {
         const scene = queue.shift()!;
@@ -82,7 +87,7 @@ export async function promptRoutes(app: FastifyInstance) {
       }
     }
     await Promise.all([worker(), worker()]);
-    return { total: scenes.length, results: results.sort((a, b) => a.sceneCode.localeCompare(b.sceneCode, undefined, { numeric: true })) };
+    return { total: toProcess.length, skipped: scenes.length - toProcess.length, results: results.sort((a, b) => a.sceneCode.localeCompare(b.sceneCode, undefined, { numeric: true })) };
   });
 
   // S4a+S4b: สร้าง video prompt + แบ่ง clips สำหรับ scene เดียว

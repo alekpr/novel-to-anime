@@ -11,6 +11,8 @@ export const MAX_REFERENCE_AUDIO_BYTES = 20_000_000;
 export function supportedReferenceAudio(name: string, bytes: number) {
   return /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(name) && bytes > 0 && bytes <= MAX_REFERENCE_AUDIO_BYTES;
 }
+// imageIndex: Picture slot (1-based) ที่ audio นี้ตรงกับตัวละครในภาพนั้น
+export type AudioSlot = { imageIndex: number; path: string };
 export const MAX_REFERENCE_IMAGE_BYTES = 10_000_000;
 export const videoRatio = (prompt: string) => prompt.split("\n", 1)[0].match(/\b([1-9]\d{0,2}:[1-9]\d{0,2})\b/)?.[1];
 export const videoDuration = (prompt: string) => {

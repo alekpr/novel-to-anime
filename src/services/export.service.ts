@@ -1,12 +1,18 @@
 import { Types } from "mongoose";
 import fs from "fs";
 import path from "path";
+import { ZipArchive } from "archiver";
 import { config } from "../config/index.js";
 import { Episode } from "../models/Episode.js";
 import { Character } from "../models/Character.js";
 import { Location } from "../models/Location.js";
 import { Scene } from "../models/Scene.js";
 import { Shot } from "../models/Shot.js";
+import { GenerationTask } from "../models/GenerationTask.js";
+import { buildEpisodeSubtitles } from "../utils/episodeSubtitles.js";
+import { projectBgmDir, projectDialogueDir, projectExportsDir } from "../utils/projectStorage.js";
+import { markProjectCacheForCleanup } from "./storageCleanup.service.js";
+import { getEpisodeDialogueProduction } from "./elevenlabs.service.js";
 
 type ClipDoc = {
   clipCode: string;
@@ -71,7 +77,7 @@ export async function exportEpisode(
     .lean() as unknown as ShotDoc[];
 
   const epCode = `EP${String(episode.number).padStart(2, "0")}`;
-  const exportDir = path.join(config.dataDir, "exports", projectId, epCode);
+  const exportDir = path.join(projectExportsDir(projectId), epCode);
   fs.mkdirSync(exportDir, { recursive: true });
 
   // ---- JSON ----
@@ -185,4 +191,262 @@ export async function exportEpisode(
   const filePath = path.join(exportDir, "shots.csv");
   fs.writeFileSync(filePath, rows.join("\n"), "utf-8");
   return filePath;
+}
+
+// ---- ZIP Export ----
+
+const assetPath = (key: string) => path.join(config.dataDir, "projects", key);
+const generatedPrefix = "/generated-videos/";
+
+function localVideoPath(url: string): string | undefined {
+  return url.startsWith(generatedPrefix)
+    ? assetPath(url.slice(generatedPrefix.length))
+    : undefined;
+}
+
+function sanitize(name: string) {
+  return name.replace(/[^a-zA-Z0-9ก-๙\-_.]/g, "_").replace(/_+/g, "_");
+}
+
+export async function exportEpisodeZip(projectId: string, episodeId: string): Promise<string> {
+  const episode = await Episode.findById(episodeId).lean() as any;
+  if (!episode) throw new Error("Episode not found");
+
+  const scenes = await Scene.find({ episodeId }).sort({ order: 1 }).lean() as any[];
+  const epCode = `EP${String(episode.number).padStart(2, "0")}`;
+  const exportDir = path.join(projectExportsDir(projectId), epCode);
+  fs.mkdirSync(exportDir, { recursive: true });
+
+  const zipPath = path.join(exportDir, `${epCode}-package.zip`);
+  const output = fs.createWriteStream(zipPath);
+  const archive = new ZipArchive({ zlib: { level: 6 } });
+
+  await new Promise<void>((resolve, reject) => {
+    output.on("close", resolve);
+    archive.on("error", reject);
+    archive.pipe(output);
+
+    // ---- 1. Videos (latest succeeded take per scene) ----
+    for (const scene of scenes) {
+      const clip = scene.clips?.find((c: any) => !c.stale && c.videoPrompt);
+      if (!clip) continue;
+
+      // หา GenerationTask ล่าสุดที่ succeeded ของ scene นี้
+      // (sync — ต้องทำ async ก่อน pipe ดังนั้นเราจะ collect ก่อน)
+    }
+
+    archive.finalize();
+  });
+
+  // ทำ async data collection ก่อน แล้วค้าง archive ใหม่
+  output.destroy();
+  fs.unlinkSync(zipPath);
+
+  // ---- Collect all files ----
+  type ZipEntry = { srcPath: string; zipName: string };
+  const entries: ZipEntry[] = [];
+  const guideLines: string[] = [
+    `# ${epCode}: ${episode.title ?? ""}`,
+    `สร้างเมื่อ ${new Date().toLocaleString("th-TH")}`,
+    "",
+    "## โครงสร้างไฟล์",
+    "```",
+    `${epCode}-package.zip`,
+    "├── videos/          ← วิดีโอ version ล่าสุดของแต่ละ scene",
+    "├── bgm/             ← เพลงประกอบ (BGM) แยก cue",
+    "├── dialogue/        ← เสียงพากย์ ElevenLabs แยก scene",
+    "│   └── prompts/     ← script, emotion tags, voice IDs และ JSON สำหรับสร้างเสียงเอง",
+    "├── subtitles/       ← ซับไตเติล .srt",
+    "└── guide.md         ← ไฟล์นี้",
+    "```",
+    "",
+    "## รายละเอียด Scene",
+  ];
+
+  // 1. Videos
+  const tasks = await GenerationTask.find({
+    episodeId,
+    status: "succeeded",
+    "target.type": "scene",
+  }).sort({ createdAt: 1 }).lean() as any[];
+
+  // group by sceneId → เอา task ล่าสุด
+  const latestTaskByScene = new Map<string, any>();
+  const packagedOutputs: { taskId: Types.ObjectId; outputIndex: number }[] = [];
+  for (const task of tasks) {
+    latestTaskByScene.set(String(task.target.id), task);
+  }
+
+  for (const scene of scenes) {
+    const sceneCode = scene.sceneCode as string;
+    const task = latestTaskByScene.get(String(scene._id));
+    const videoOutputs = (task?.outputs ?? []).filter((o: any) => o.type === "video" && o.url);
+    const clip = (scene.clips ?? []).find((c: any) => !c.stale && c.videoPrompt);
+
+    guideLines.push(`### ${sceneCode} — ${scene.title ?? ""}`);
+    guideLines.push(`- ความยาว: ${scene.estDurationSec ?? 0}s | อารมณ์: ${scene.mood ?? "-"} | เวลา: ${scene.timeOfDay ?? "-"}`);
+    if (scene.summary) guideLines.push(`- สรุป: ${scene.summary}`);
+
+    if (videoOutputs.length > 0) {
+      // เอา output ล่าสุด (index สุดท้าย)
+      const output = videoOutputs[videoOutputs.length - 1];
+      const localPath = localVideoPath(output.url);
+      if (localPath && fs.existsSync(localPath)) {
+        const ext = path.extname(localPath) || ".mp4";
+        const zipName = `videos/${sceneCode}${ext}`;
+        entries.push({ srcPath: localPath, zipName });
+        const outputIndex = task.outputs.findIndex((candidate: any) => candidate === output || candidate.url === output.url);
+        if (outputIndex >= 0) packagedOutputs.push({ taskId: task._id, outputIndex });
+        guideLines.push(`- วิดีโอ: ${zipName}`);
+      } else if (output.sourceUrl) {
+        guideLines.push(`- วิดีโอ: (ดาวน์โหลดจาก ${output.sourceUrl})`);
+      }
+    } else {
+      guideLines.push(`- วิดีโอ: ยังไม่มี`);
+    }
+
+    if (clip?.videoPrompt) {
+      guideLines.push(`- Prompt version: v${clip.promptVersion ?? 1}`);
+    }
+    guideLines.push("");
+  }
+
+  // 2. BGM audio
+  const bgmAnalysis = (episode as any).bgmAnalysis;
+  if (bgmAnalysis?.cues?.length) {
+    guideLines.push("## BGM Cues");
+    for (const cue of bgmAnalysis.cues) {
+      guideLines.push(`### Cue ${cue.cueNumber}: ${cue.title}`);
+      guideLines.push(`- Scenes: ${(cue.scenes ?? []).join(", ")} | ${cue.startSec}s–${cue.endSec}s (${cue.durationSec}s)`);
+      guideLines.push(`- Emotional arc: ${cue.emotionalArc}`);
+      guideLines.push(`- Instrumentation: ${cue.instrumentation} | Tempo: ${cue.tempo}`);
+      guideLines.push(`- Dynamics: ${cue.dynamics}`);
+      guideLines.push(`- Rationale: ${cue.rationale}`);
+      guideLines.push(`\n**Music Generation Prompt:**\n\`\`\`\n${cue.prompt}\n\`\`\``);
+
+      if (cue.audioUrl) {
+        // audioUrl = /api/audio/filename.mp3
+        const filename = path.basename(cue.audioUrl);
+        const srcPath = path.join(projectBgmDir(projectId), filename);
+        if (fs.existsSync(srcPath)) {
+          const zipName = `bgm/cue${String(cue.cueNumber).padStart(2, "0")}_${sanitize(cue.title)}.mp3`;
+          entries.push({ srcPath, zipName });
+          guideLines.push(`- ไฟล์เสียง: ${zipName}`);
+        }
+      }
+      guideLines.push("");
+    }
+  }
+
+  // 3. Dialogue audio (ElevenLabs)
+  for (const scene of scenes) {
+    const sceneCode = scene.sceneCode as string;
+    const dialogueDir = path.join(projectDialogueDir(projectId), String(scene._id));
+    if (!fs.existsSync(dialogueDir)) continue;
+    const files = fs.readdirSync(dialogueDir).filter(f => f.endsWith(".mp3"));
+    if (!files.length) continue;
+    for (const file of files.sort()) {
+      entries.push({
+        srcPath: path.join(dialogueDir, file),
+        zipName: `dialogue/${sceneCode}/${file}`,
+      });
+    }
+  }
+
+  // 3b. Dialogue prompts and production metadata
+  const dialoguePromptEntries: { name: string; content: string }[] = [];
+  const dialogueProduction = await getEpisodeDialogueProduction(episodeId);
+  dialoguePromptEntries.push({
+    name: "dialogue/prompts/episode-dialogue.json",
+    content: JSON.stringify(dialogueProduction, null, 2),
+  });
+  for (const productionScene of dialogueProduction.scenes) {
+    if (!productionScene.dialogue.lines.length && !productionScene.voiceover.lines.length) continue;
+    const lines = [`# ${productionScene.sceneCode} — ${productionScene.title}`, "", "## Dialogue", ""];
+    if (!productionScene.dialogue.scripts.length) lines.push("_(ไม่มีบทสนทนา)_", "");
+    for (const script of productionScene.dialogue.scripts) {
+      lines.push(`### ${script.speakerName}`, `- Voice ID: ${script.voiceId ?? "NOT SET"}`,
+        `- Available tags: ${script.availableTags.join(", ") || "none"}`, "", "```text", script.prompt, "```", "");
+    }
+    if (productionScene.voiceover.lines.length) {
+      lines.push("## Voiceover", `- Narrator Voice ID: ${productionScene.voiceover.narratorVoiceId ?? "NOT SET"}`,
+        "", "```text", productionScene.voiceover.prompt, "```", "");
+    }
+    dialoguePromptEntries.push({ name: `dialogue/prompts/${productionScene.sceneCode}.md`, content: lines.join("\n") });
+  }
+
+  // 4. Subtitles
+  let srtText: string | undefined;
+  try {
+    const subtitleScenes = scenes.map(sc => ({
+      sceneCode: sc.sceneCode,
+      clips: (sc.clips ?? []).map((c: any) => ({
+        clipCode: c.clipCode,
+        durationSec: c.durationSec,
+        videoPrompt: c.videoPrompt,
+        stale: c.stale,
+      })),
+    }));
+    const result = buildEpisodeSubtitles(subtitleScenes);
+    srtText = result.text;
+  } catch {
+    // subtitle ไม่พร้อม — ข้ามไป
+  }
+
+  // 5. Guide
+  guideLines.push("## วิธีใช้งาน");
+  guideLines.push("1. **videos/** — นำวิดีโอแต่ละ scene ไปตัดต่อตามลำดับ sceneCode");
+  guideLines.push("2. **bgm/** — วาง BGM cue ตาม startSec–endSec ที่ระบุในไฟล์นี้");
+  guideLines.push("3. **dialogue/** — วางเสียงพากย์ให้ตรงกับ shot timing ใน Video Prompt");
+  guideLines.push("4. **subtitles/** — import .srt เข้า video editor ได้เลย");
+  guideLines.push("");
+  guideLines.push("## Prompt Reference");
+  for (const scene of scenes) {
+    const clip = (scene.clips ?? []).find((c: any) => !c.stale && c.videoPrompt);
+    if (!clip) continue;
+    guideLines.push(`### ${scene.sceneCode} — Video Prompt (v${clip.promptVersion ?? 1})`);
+    guideLines.push("```");
+    guideLines.push(clip.videoPrompt);
+    guideLines.push("```");
+    guideLines.push("");
+  }
+
+  // ---- Build ZIP ----
+  const output2 = fs.createWriteStream(zipPath);
+  const archive2 = new ZipArchive({ zlib: { level: 6 } });
+
+  await new Promise<void>((resolve, reject) => {
+    output2.on("close", resolve);
+    archive2.on("error", reject);
+    archive2.pipe(output2);
+
+    for (const entry of entries) {
+      if (fs.existsSync(entry.srcPath)) {
+        archive2.file(entry.srcPath, { name: entry.zipName });
+      }
+    }
+    for (const entry of dialoguePromptEntries) archive2.append(entry.content, { name: entry.name });
+
+    archive2.append(guideLines.join("\n"), { name: "guide.md" });
+
+    if (srtText) {
+      archive2.append(srtText, { name: `subtitles/${epCode}.srt` });
+    }
+
+    archive2.finalize();
+  });
+
+  const exportedAt = new Date();
+  if (packagedOutputs.length) {
+    await GenerationTask.bulkWrite(packagedOutputs.map(({ taskId, outputIndex }) => ({
+      updateOne: {
+        filter: { _id: taskId },
+        update: { $set: { [`outputs.${outputIndex}.packageExportedAt`]: exportedAt } },
+      },
+    })));
+  }
+
+  await markProjectCacheForCleanup(projectId);
+
+  return zipPath;
 }

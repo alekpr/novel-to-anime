@@ -7,6 +7,11 @@ function required(key: string): string {
   return v;
 }
 
+function positiveNumber(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 export const config = {
   host: process.env.HOST ?? "127.0.0.1",
   port: parseInt(process.env.PORT ?? "3000", 10),
@@ -51,6 +56,17 @@ export const config = {
     apiKey: process.env.ELEVENLABS_API_KEY ?? "",
   },
   ffmpegPath: process.env.FFMPEG_PATH ?? "/opt/homebrew/bin/ffmpeg",
+  storageCleanup: {
+    generalMaxAgeMs: positiveNumber(process.env.CACHE_MAX_AGE_DAYS, 7) * 24 * 60 * 60 * 1000,
+    projectAfterExportMs: positiveNumber(process.env.PROJECT_CACHE_AFTER_EXPORT_DAYS, 3) * 24 * 60 * 60 * 1000,
+    intervalMs: positiveNumber(process.env.STORAGE_CLEANUP_INTERVAL_HOURS, 1) * 60 * 60 * 1000,
+    oldVideoTakeMs: positiveNumber(process.env.OLD_VIDEO_TAKE_MAX_AGE_DAYS, 7) * 24 * 60 * 60 * 1000,
+    exportedVideoMs: positiveNumber(process.env.EXPORTED_VIDEO_MAX_AGE_DAYS, 7) * 24 * 60 * 60 * 1000,
+    exportedWithoutWorkspaceMs: positiveNumber(process.env.EXPORTED_WITHOUT_WORKSPACE_MAX_AGE_DAYS, 14) * 24 * 60 * 60 * 1000,
+    failedVideoMs: positiveNumber(process.env.FAILED_VIDEO_MAX_AGE_DAYS, 3) * 24 * 60 * 60 * 1000,
+    diskWarningPercent: positiveNumber(process.env.DISK_CLEANUP_WARNING_PERCENT, 80),
+    diskCriticalPercent: positiveNumber(process.env.DISK_CLEANUP_CRITICAL_PERCENT, 90),
+  },
 };
 
 export function requireApiKeys() {

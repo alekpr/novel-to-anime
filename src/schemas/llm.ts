@@ -129,6 +129,7 @@ export const LLMScene = z.object({
   exit: z.string().trim().default(""),
   continuesPrevious: z.boolean().optional(),
   dialoguePurpose: z.string().trim().default(""),
+  voiceoverPurpose: z.string().trim().default(""),
   dialogueBudgetSec: z.number().min(0).optional(),
   openingAngle: z.enum(DRAMA_CAMERA_ANGLES).optional(),
   closingAngle: z.enum(DRAMA_CAMERA_ANGLES).optional(),
@@ -188,6 +189,7 @@ export const LLMShot = z.object({
   direction: ShotDirection.optional(),
   dialogue: z.array(LLMDialogueLine).default([]),
   narration: z.union([z.string(), z.null()]).nullable().default(null),
+  voiceoverText: z.union([z.string(), z.null()]).nullable().default(null),
   sfx: z.union([z.string(), z.null()]).transform(v => v ?? "").pipe(z.string()).catch(""),
   music: z.union([z.string(), z.null()]).transform(v => v ?? "").pipe(z.string()).catch(""),
 });

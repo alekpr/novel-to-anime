@@ -1,6 +1,6 @@
 import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useRef, useState } from 'react'
-import { bgmApi, elevenLabsApi, episodeBgmApi, promptsApi, projectsApi, scenesApi, shotApprovalKey } from '../../lib/api'
+import { bgmApi, elevenLabsApi, episodeBgmApi, promptsApi, projectsApi, scenesApi, shotApprovalKey, storageApi, voiceoverApi } from '../../lib/api'
 import { useAppSettings } from '../../hooks/useAppSettings'
 import { ReferenceSlots } from '../../components/ReferenceSlots'
 import type { Clip, ElevenLabsLine, ElevenLabsSpeaker, MusicCue, Scene } from '../../lib/api'
@@ -376,16 +376,17 @@ function SpeakerBlock({ speaker, lines, sceneId }: {
 [${tag}]${l.text}[/${tag}]<break time="0.5s" />`
   }).join('\n')
 
-  const genLine = useMutation({
-    mutationFn: () =>
-      elevenLabsApi.generateAudio(sceneId, { stability: 0.5, similarityBoost: 0.75, style: 0.3 }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['el-lines', sceneId] }),
-  })
-
-  const [results, setResults] = useState<{ shotNum: number; filePath: string }[]>([])
+  const linesKey = ['el-lines', sceneId]
   const genAll = useMutation({
     mutationFn: () => elevenLabsApi.generateAudio(sceneId),
-    onSuccess: data => setResults(data.map(r => ({ shotNum: r.shotNum, filePath: r.filePath }))),
+    onSuccess: data => {
+      // merge filePath into cached lines so preview persists across re-renders
+      qc.setQueryData<{ lines: ElevenLabsLine[]; speakers: ElevenLabsSpeaker[] }>(linesKey, old => {
+        if (!old) return old
+        const pathByLine = new Map(data.map(r => [r.lineIndex, r.filePath]))
+        return { ...old, lines: old.lines.map(l => ({ ...l, filePath: pathByLine.get(l.lineIndex) ?? l.filePath }) )}
+      })
+    },
   })
 
   return (
@@ -413,24 +414,13 @@ function SpeakerBlock({ speaker, lines, sceneId }: {
 
       {/* Per-line list */}
       <div className="space-y-1">
-        {myLines.map((line, i) => {
-          const result = results.find(r => r.shotNum === line.shotNum)
-          return (
-            <div key={i} className="flex items-start gap-2 rounded bg-white border px-2 py-1.5">
-              <span className="text-xs text-slate-400 shrink-0 mt-0.5">Shot {line.shotNum}</span>
-              <span className="flex-1 text-xs text-slate-700 break-all">{line.text}</span>
-              {result
-                ? <audio controls src={result.filePath} className="h-6 w-32 shrink-0" />
-                : speaker.voiceId && (
-                  <button type="button" onClick={() => genLine.mutate()} disabled={genLine.isPending}
-                    className="shrink-0 text-xs rounded bg-violet-600 text-white px-2 py-0.5 hover:bg-violet-700 disabled:opacity-40">
-                    {genLine.isPending ? '…' : '▶'}
-                  </button>
-                )
-              }
-            </div>
-          )
-        })}
+        {myLines.map(line => (
+          <div key={line.lineIndex} className="flex items-start gap-2 rounded bg-white border px-2 py-1.5">
+            <span className="text-xs text-slate-400 shrink-0 mt-0.5">Shot {line.shotNum}</span>
+            <span className="flex-1 text-xs text-slate-700 break-all">{line.text}</span>
+            {line.filePath && <audio controls src={line.filePath} className="h-6 w-32 shrink-0" />}
+          </div>
+        ))}
       </div>
 
       {/* Generate all button */}
@@ -441,6 +431,91 @@ function SpeakerBlock({ speaker, lines, sceneId }: {
         </button>
       )}
       {genAll.isError && <p className="text-xs text-red-600">{(genAll.error as Error).message}</p>}
+    </div>
+  )
+}
+
+function VoiceoverPanel({ scene, projectId }: { scene: Scene; projectId: string }) {
+  const qc = useQueryClient()
+  const linesKey = ['vo-lines', scene._id]
+  const linesQuery = useQuery({
+    queryKey: linesKey,
+    queryFn: () => voiceoverApi.getLines(scene._id),
+    staleTime: 30_000,
+  })
+  const { lines = [], narratorVoiceId } = linesQuery.data ?? {}
+
+  const genAll = useMutation({
+    mutationFn: () => voiceoverApi.generateAudio(scene._id),
+    onSuccess: data => {
+      qc.setQueryData<{ lines: typeof lines; narratorVoiceId: string | null }>(linesKey, old => {
+        if (!old) return old
+        const pathByShot = new Map(data.map(r => [r.shotNum, r.filePath]))
+        return { ...old, lines: old.lines.map(l => ({ ...l, filePath: pathByShot.get(l.shotNum) ?? (l as any).filePath })) }
+      })
+    },
+  })
+
+  const setVoice = useMutation({
+    mutationFn: (voiceId: string) => voiceoverApi.setNarratorVoice(projectId, voiceId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: linesKey }),
+  })
+
+  const { data: voices = [] } = useQuery({
+    queryKey: ['el-voices'],
+    queryFn: () => elevenLabsApi.listVoices(),
+    staleTime: 60_000,
+  })
+
+  if (linesQuery.isLoading) return <div className="rounded-lg border bg-white px-4 py-3 text-sm text-slate-400">กำลังโหลด…</div>
+  if (!lines.length) return (
+    <div className="rounded-lg border bg-white px-4 py-3">
+      <p className="text-sm font-medium">{scene.sceneCode} — {scene.title}</p>
+      <p className="text-xs text-slate-400 mt-1">ไม่มี voiceover ในซีนนี้</p>
+    </div>
+  )
+
+  return (
+    <div className="rounded-lg border bg-white">
+      <div className="px-4 py-3 border-b">
+        <p className="text-sm font-medium">{scene.sceneCode} — {scene.title}</p>
+        <p className="text-xs text-slate-500 mt-0.5">{lines.length} voiceover shots</p>
+      </div>
+      <div className="p-3 space-y-3">
+        {/* Narrator voice selector */}
+        <div className="flex items-center gap-2">
+          <label className="text-xs font-medium text-slate-600 shrink-0">Narrator Voice:</label>
+          <select
+            className="flex-1 text-xs border rounded px-2 py-1"
+            value={narratorVoiceId ?? ''}
+            onChange={e => setVoice.mutate(e.target.value)}
+          >
+            <option value="">— ยังไม่ได้ตั้ง —</option>
+            {voices.map(v => <option key={v.voiceId} value={v.voiceId}>{v.name}</option>)}
+          </select>
+          {narratorVoiceId
+            ? <span className="text-xs text-green-700 bg-green-50 border border-green-200 rounded px-2 py-0.5">✓ Voice set</span>
+            : <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-0.5">⚠ ยังไม่ได้ตั้ง Voice</span>}
+        </div>
+        {/* Lines */}
+        <div className="space-y-1">
+          {lines.map(line => (
+              <div key={line.shotNum} className="flex items-start gap-2 rounded bg-indigo-50 border border-indigo-100 px-2 py-1.5">
+                <span className="text-xs text-indigo-400 shrink-0 mt-0.5">Shot {line.shotNum}</span>
+                <span className="flex-1 text-xs text-indigo-900 break-all">{line.text}</span>
+                {(line as any).filePath && <audio controls src={(line as any).filePath} className="h-6 w-32 shrink-0" />}
+              </div>
+            ))}
+        </div>
+        {/* Generate button */}
+        {narratorVoiceId && (
+          <button type="button" onClick={() => genAll.mutate()} disabled={genAll.isPending}
+            className="w-full rounded-lg bg-indigo-600 py-1.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-40">
+            {genAll.isPending ? 'กำลัง generate…' : '🎤 Generate Voiceover ทั้งซีน'}
+          </button>
+        )}
+        {genAll.isError && <p className="text-xs text-red-600">{(genAll.error as Error).message}</p>}
+      </div>
     </div>
   )
 }
@@ -647,6 +722,8 @@ function AutoGenQueue({ scenes, projectId, resources, settings, episodeId }: {
 export function VideoPromptsStep({ episodeId, projectId, resources, visible, onImages }: Props) {
   const [tab, setTab] = useState<'dy' | 'bgm' | 'dialogue'>('dy')
   const [showSetup, setShowSetup] = useState(false)
+  const [skipExisting, setSkipExisting] = useState(true)
+  const qc = useQueryClient()
 
   const updatingRef = useIsMutating({ mutationKey: referenceUpdateKey(projectId) }) > 0
   const revisingPrompt = useIsMutating({ mutationKey: ['video-prompt-revision', episodeId] }) > 0
@@ -669,6 +746,17 @@ export function VideoPromptsStep({ episodeId, projectId, resources, visible, onI
     queryKey: runningHubCountsKey(episodeId),
     queryFn: () => runningHubApi.getCounts(episodeId),
     enabled: visible,
+  })
+  const storage = useQuery({
+    queryKey: ['video-storage-status', projectId],
+    queryFn: () => storageApi.status(projectId),
+    enabled: visible,
+    refetchInterval: 60_000,
+  })
+
+  const generateAll = useMutation({
+    mutationFn: () => promptsApi.generateAll(episodeId, skipExisting),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['scenes', episodeId] }),
   })
 
   const subtitles = useMutation({
@@ -710,6 +798,25 @@ export function VideoPromptsStep({ episodeId, projectId, resources, visible, onI
           </button>
         </div>
       </div>
+
+      {visible && storage.data && (
+        <div className={`rounded-lg border px-3 py-2 text-sm ${
+          storage.data.level === 'critical' ? 'border-red-300 bg-red-50 text-red-900' :
+          storage.data.level === 'warning' ? 'border-amber-300 bg-amber-50 text-amber-900' :
+          'border-slate-200 bg-slate-50 text-slate-700'
+        }`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-medium">
+              Storage {storage.data.diskPercent.toFixed(1)}% · วิดีโอในโปรเจกต์ {(storage.data.localBytes / 1024 / 1024).toFixed(1)} MB
+            </p>
+            <p className="text-xs">{storage.data.localFiles} ไฟล์ · ปกป้องล่าสุด {storage.data.protectedLatest} ไฟล์</p>
+          </div>
+          <p className="mt-1 text-xs">
+            Take เก่า {storage.data.policy.oldTakeDays} วัน · Export + Footages {storage.data.policy.exportedDays} วัน
+            {storage.data.nextCleanupAt && ` · รอบลบถัดไปประมาณ ${new Date(storage.data.nextCleanupAt).toLocaleString('th-TH')}`}
+          </p>
+        </div>
+      )}
 
       {visible && !resources.folderName && !resources.isLoading && (
         <p className="text-sm text-slate-600">
@@ -754,6 +861,48 @@ export function VideoPromptsStep({ episodeId, projectId, resources, visible, onI
       {/* Tab: DY Prompts */}
       {tab === 'dy' && (
         <div className="space-y-3">
+          {/* Generate All Prompts */}
+          {!isLoading && scenes.length > 0 && (
+            <div className="rounded-xl border-2 border-green-200 bg-green-50 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-green-800">✨ Generate All Video Prompts</p>
+                  <p className="text-xs text-green-700 mt-0.5">สร้าง prompt ทุก scene พร้อมกัน (concurrency 2)</p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <label className="flex items-center gap-2 text-sm text-green-800 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      className="accent-green-600 w-4 h-4"
+                      checked={skipExisting}
+                      onChange={e => setSkipExisting(e.target.checked)}
+                      disabled={generateAll.isPending}
+                    />
+                    ข้ามซีนที่มี prompt แล้ว
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => generateAll.mutate()}
+                    disabled={generateAll.isPending}
+                    className="rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-40"
+                  >
+                    {generateAll.isPending ? 'กำลังสร้าง…' : '▶ Generate All'}
+                  </button>
+                </div>
+              </div>
+              {generateAll.isError && (
+                <p className="text-sm text-red-600">{(generateAll.error as Error).message}</p>
+              )}
+              {generateAll.data && (
+                <div className="text-xs text-green-800 space-y-1">
+                  <p>✓ สร้างเสร็จ {generateAll.data.total} scene{generateAll.data.skipped > 0 ? ` · ข้าม ${generateAll.data.skipped} scene ที่มีอยู่แล้ว` : ''}</p>
+                  {generateAll.data.results.filter(r => r.errors.length > 0).map(r => (
+                    <p key={r.sceneCode} className="text-red-600">{r.sceneCode}: {r.errors.join(', ')}</p>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {!isLoading && scenes.length > 0 && (
             <AutoGenQueue scenes={scenes} projectId={projectId} resources={resources}
               settings={settings.data} episodeId={episodeId} />
@@ -804,6 +953,14 @@ export function VideoPromptsStep({ episodeId, projectId, resources, visible, onI
             <div className="text-gray-400 text-sm bg-gray-50 rounded p-4">ยังไม่มี scenes — รัน Scene Breakdown ก่อน</div>
           )}
           {scenes.map(sc => <DialoguePanel key={sc._id} scene={sc} />)}
+          {scenes.some(sc => (sc as any).voiceoverPurpose) && (
+            <>
+              <p className="text-xs font-medium text-indigo-700 mt-4">🎤 Voiceover Scenes</p>
+              {scenes.filter(sc => (sc as any).voiceoverPurpose).map(sc => (
+                <VoiceoverPanel key={sc._id} scene={sc} projectId={projectId} />
+              ))}
+            </>
+          )}
         </div>
       )}
 

@@ -5,7 +5,7 @@ import { BadgeSource } from '../../components/BadgeSource'
 import { JobProgressPanel } from '../../components/JobProgressPanel'
 import { useJobProgress } from '../../hooks/useJobProgress'
 import { charactersApi, episodesApi, factionsApi, locationsApi, propsApi } from '../../lib/api'
-import type { Character, Faction, Location, PropObject } from '../../lib/api'
+import type { Character, CreatePropInput, Faction, Location, PropObject } from '../../lib/api'
 import type { EpisodeStatusResult } from '../../hooks/useEpisodeStatus'
 
 interface Props {
@@ -375,11 +375,91 @@ function AddFactionModal({ onClose, onSave }: { onClose: () => void; onSave: (f:
   )
 }
 
+const PROP_CATEGORIES: PropObject['category'][] = [
+  'weapon', 'artifact', 'clothing', 'document', 'container', 'tool', 'food', 'vehicle', 'other',
+]
+
+function AddPropModal({ currentEp, onClose, onSave }: {
+  currentEp: number
+  onClose: () => void
+  onSave: (prop: CreatePropInput) => void
+}) {
+  const [form, setForm] = useState({
+    name: '', aliases: '', category: 'other' as PropObject['category'],
+    description: '', visualPrompt: '', significance: '',
+  })
+  const set = (key: keyof typeof form, value: string) => setForm(current => ({ ...current, [key]: value }))
+  const save = () => {
+    const name = form.name.trim()
+    if (!name) return
+    onSave({
+      name,
+      aliases: form.aliases.split(',').map(value => value.trim()).filter(Boolean),
+      category: form.category,
+      description: form.description.trim(),
+      visualPrompt: form.visualPrompt.trim(),
+      significance: form.significance.trim(),
+      episodes: currentEp ? [currentEp] : [],
+    })
+    onClose()
+  }
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50" onClick={onClose}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-lg p-6 space-y-4" onClick={event => event.stopPropagation()}>
+        <div className="flex justify-between items-center">
+          <h3 className="font-semibold text-lg">เพิ่มสิ่งของ / Prop</h3>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600">✕</button>
+        </div>
+        <div className="space-y-3">
+          <label className="block text-xs text-gray-500">
+            ชื่อสิ่งของ *
+            <input className="mt-1 w-full border rounded px-3 py-2 text-sm" value={form.name}
+              onChange={event => set('name', event.target.value)} />
+          </label>
+          <label className="block text-xs text-gray-500">
+            ชื่ออื่น (คั่นด้วย comma)
+            <input className="mt-1 w-full border rounded px-3 py-2 text-sm" value={form.aliases}
+              onChange={event => set('aliases', event.target.value)} />
+          </label>
+          <label className="block text-xs text-gray-500">
+            ประเภท
+            <select className="mt-1 w-full border rounded px-3 py-2 text-sm" value={form.category}
+              onChange={event => set('category', event.target.value)}>
+              {PROP_CATEGORIES.map(category => <option key={category} value={category}>{category}</option>)}
+            </select>
+          </label>
+          <label className="block text-xs text-gray-500">
+            คำอธิบาย
+            <textarea className="mt-1 w-full border rounded px-3 py-2 text-sm" rows={2} value={form.description}
+              onChange={event => set('description', event.target.value)} />
+          </label>
+          <label className="block text-xs text-gray-500">
+            Visual Prompt (English)
+            <textarea className="mt-1 w-full border rounded px-3 py-2 text-sm font-mono" rows={3} value={form.visualPrompt}
+              onChange={event => set('visualPrompt', event.target.value)} />
+          </label>
+          <label className="block text-xs text-gray-500">
+            ความสำคัญต่อเรื่อง
+            <textarea className="mt-1 w-full border rounded px-3 py-2 text-sm" rows={2} value={form.significance}
+              onChange={event => set('significance', event.target.value)} />
+          </label>
+        </div>
+        <div className="flex justify-end gap-2">
+          <button onClick={onClose} className="px-4 py-2 text-sm border rounded">ยกเลิก</button>
+          <button onClick={save} disabled={!form.name.trim()}
+            className="px-4 py-2 text-sm bg-blue-600 text-white rounded disabled:opacity-40">บันทึก</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, onDone }: Props) {
   const qc = useQueryClient()
   const [tab, setTab] = useState<'chars' | 'locs' | 'factions' | 'props'>('chars')
   const [showAll, setShowAll] = useState(false)
   const [showAddFaction, setShowAddFaction] = useState(false)
+  const [showAddProp, setShowAddProp] = useState(false)
   const [jobId, setJobId] = useState<string | null>(null)
   const jobIdRef = useRef<string | null>(null)
   const streamJob = useJobProgress(jobId)
@@ -484,6 +564,10 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
     mutationFn: (id: string) => propsApi.approve(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['props', projectId] }),
   })
+  const createProp = useMutation({
+    mutationFn: (data: CreatePropInput) => propsApi.create(projectId, data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['props', projectId] }),
+  })
   const updateProp = useMutation({
     mutationFn: ({ id, data }: { id: string; data: Partial<PropObject> }) => propsApi.update(id, data),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['props', projectId] }),
@@ -550,7 +634,7 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
         </div>
       )}
 
-      {(chars.length > 0 || locs.length > 0) && (
+      {!loadingChars && !loadingLocs && (
         <>
           <div className="flex gap-2 border-b">
             {(['chars', 'locs', 'factions', 'props'] as const).map(t => (
@@ -609,15 +693,22 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
               </>
             )}
             {tab === 'props' && (
-              props.length === 0
-                ? <div className="text-gray-400 text-sm">ยังไม่มีสิ่งของ — ให้ AI วิเคราะห์เพื่อสกัด props จากนิยาย</div>
-                : props.map(p => (
-                  <PropCard key={p._id} prop={p}
-                    onApprove={() => approveProp.mutate(p._id)}
-                    onUpdate={(data) => updateProp.mutate({ id: p._id, data })}
-                    onDelete={() => deleteProp.mutate(p._id)}
-                  />
-                ))
+              <>
+                <button onClick={() => setShowAddProp(true)}
+                  className="text-sm px-3 py-1.5 border border-blue-300 text-blue-600 rounded hover:bg-blue-50">
+                  + เพิ่มสิ่งของ
+                </button>
+                {createProp.isError && <p role="alert" className="text-sm text-red-700">{createProp.error.message}</p>}
+                {props.length === 0
+                  ? <div className="text-gray-400 text-sm">ยังไม่มีสิ่งของ — ให้ AI วิเคราะห์หรือเพิ่มเอง</div>
+                  : props.map(p => (
+                    <PropCard key={p._id} prop={p}
+                      onApprove={() => approveProp.mutate(p._id)}
+                      onUpdate={(data) => updateProp.mutate({ id: p._id, data })}
+                      onDelete={() => deleteProp.mutate(p._id)}
+                    />
+                  ))}
+              </>
             )}
           </div>
         </>
@@ -645,6 +736,13 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
         <AddFactionModal
           onClose={() => setShowAddFaction(false)}
           onSave={(data) => createFaction.mutate(data)}
+        />
+      )}
+      {showAddProp && (
+        <AddPropModal
+          currentEp={currentEp}
+          onClose={() => setShowAddProp(false)}
+          onSave={data => createProp.mutate(data)}
         />
       )}
     </div>

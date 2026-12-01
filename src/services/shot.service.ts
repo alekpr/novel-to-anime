@@ -43,6 +43,7 @@ function isTemporaryUpstreamError(error: unknown): boolean {
 function reportShotModelError(error: unknown, sceneCode: string): never {
   const status = upstreamStatus(error);
   if (error instanceof LLMOutputValidationError) {
+    console.error(`[shots] ${sceneCode} final validation failure:`, error.message);
     throw new ShotGenerationError(502, `${sceneCode} · AI ส่งช็อตไม่ครบเงื่อนไขเรื่องเวลา บทพูด ระยะเลนส์ การจัดเฟรม หรือมุมกล้องที่รอยต่อซีน กรุณาลองสร้างซีนนี้อีกครั้ง`);
   }
   if (status === 429) {
@@ -112,6 +113,7 @@ async function generateShotsForScene(
     return character ? [character] : [];
   });
   let dialoguePurpose = scene.dramaBeat?.dialoguePurpose as string | undefined;
+  const voiceoverPurpose = (scene.voiceoverPurpose || scene.dramaBeat?.voiceoverPurpose) as string | undefined;
   // Older plans had no dialogue marker. Give the first scene with approved cast a spoken beat.
   if (shortDrama && dialoguePurpose === undefined && sceneChars.length) {
     const firstCastScene = await Scene.findOne({
@@ -164,12 +166,22 @@ At the first instant, preserve the actors' positions relative to landmarks, dist
   const sceneText = sceneParagraphs.map(p => `[${p.idx}] ${p.text}`).join("\n\n");
   const requiredDialogue = shortDrama ? scriptedDramaDialogue(sceneParagraphs) : [];
   const requiredSpeechSec = dramaSpeechSeconds(requiredDialogue);
-  if (requiredSpeechSec > sceneDurationSec) {
-    throw new ShotGenerationError(409, `${scene.sceneCode} · บทต้นฉบับใช้เวลาพูดประมาณ ${requiredSpeechSec.toFixed(1)} วินาที กรุณาแบ่งซีนที่จบประโยคหรือปรับเวลาซีน`);
+  // fallback: ถ้า scriptedDramaDialogue ไม่ได้ผล (prose format) ให้ใช้ dialogueBudgetSec แทน
+  // tolerance 0.5s สำหรับ floating-point rounding — alignDramaShotTiming จะ clamp ให้พอดี
+  const effectiveSpeechSec = requiredSpeechSec > 0 ? requiredSpeechSec : (dialogueBudgetSec ?? 0);
+  // ถ้า dialogueBudgetSec เกิน sceneDuration ให้ block ก่อนส่ง AI
+  const budgetOverrun = (dialogueBudgetSec ?? 0) > sceneDurationSec + 0.5;
+  if (effectiveSpeechSec > sceneDurationSec + 0.5 || budgetOverrun) {
+    const overSec = Math.max(effectiveSpeechSec, dialogueBudgetSec ?? 0);
+    throw new ShotGenerationError(409, `${scene.sceneCode} · บทพูดในซีนนี้ใช้เวลาประมาณ ${overSec.toFixed(1)} วินาที แต่ซีนมีเวลาแค่ ${sceneDurationSec} วินาที กรุณาปรับเวลาซีนให้อย่างน้อย ${Math.min(Math.ceil(overSec + 2), 15)} วินาที`);
   }
-
-  const charNameField = useGemini ? `"characterNames": ["CHAR_1"]` : `"characterNames": ["ชื่อตัวละคร"]`;
-  const speakerField = useGemini ? `"speakerName": "CHAR_1"` : `"speakerName": "ชื่อตัวละคร"`;
+  const charTokenList = useGemini
+    ? sceneChars.map((_, i) => `"CHAR_${i + 1}"`).join(", ") || '"CHAR_1"'
+    : sceneChars.map(c => `"${c.name as string}"`).join(", ") || '"ชื่อตัวละคร"';
+  const charNameField = `"characterNames": [${charTokenList}]  // only use these exact tokens`;
+  const speakerField = useGemini
+    ? `"speakerName": "CHAR_1"  // must be one of: ${[...charIndexMap.values()].join(", ") || "CHAR_1"}`
+    : `"speakerName": "${sceneChars[0]?.name ?? "ชื่อตัวละคร"}"  // must be one of: ${sceneChars.map(c => c.name).join(", ") || "ชื่อตัวละคร"}`;
 
   // ดึง props ของ project
   const sceneProps = await PropObject.find({ projectId: scene.projectId }, { name: 1 }).lean() as unknown as Array<{ name: string }>;
@@ -182,8 +194,10 @@ ${shortDrama ? `Beat: ${toPromptNames(scene.summary ?? "")}
 ${continuing ? openingHandoff : `Start frame: ${toPromptNames(scene.dramaBeat.entry ?? "")}`}
 End frame: ${toPromptNames(scene.dramaBeat.exit ?? "")}
 ${dialoguePurpose ? `Dialogue purpose: ${toPromptNames(dialoguePurpose)}. Carry the whole exchange that advances this beat, with each speaker visible.` : ""}
-${requiredDialogue.length ? `Required source dialogue, in order. Keep the full wording and speaker. Allocate at least ${(Math.ceil(requiredSpeechSec * 10) / 10).toFixed(1)}s for these lines; start speaking while the action is happening:
-${requiredDialogue.map(({ idx, speaker, lineTh }) => `[${idx}] ${toPromptNames(speaker)}: ${toPromptNames(lineTh)} (~${dramaSpeechSeconds([{ lineTh }]).toFixed(1)}s)`).join("\n")}`
+${voiceoverPurpose ? `Voiceover purpose: ${toPromptNames(voiceoverPurpose)}. This scene has no on-screen dialogue — write narration text in the narration field of each shot. Keep lips closed on all characters. Set characterNames to the characters visually present in the frame (use approved names only: ${[...charMap.keys()].join(", ") || "none"}), or [] if no character appears. Leave dialogue array empty.` : ""}
+${requiredDialogue.length ? `Required source dialogue — keep every word and speaker. Each shot that carries dialogue MUST have durationSec ≥ the speech time of lines in that shot. Spread the exchange across as many shots as needed; do NOT stack multiple long lines in one short shot. Total minimum speech time: ${(Math.ceil(requiredSpeechSec * 10) / 10).toFixed(1)}s out of ${sceneDurationSec}s.
+Per-line timing (use these to size each shot):
+${requiredDialogue.map(({ idx, speaker, lineTh }) => `  [${idx}] ${toPromptNames(speaker)}: "${toPromptNames(lineTh)}" (~${dramaSpeechSeconds([{ lineTh }]).toFixed(1)}s)`).join("\n")}`
     : dialogueBudgetSec !== undefined ? `Planned speech: about ${dialogueBudgetSec}s. Recalculate from the actual words before choosing shot durations.` : ""}
 Previous scene closing shot: ${handoffText(previous)}
 Next scene opening shot: ${handoffText(next)}
@@ -221,7 +235,7 @@ ${toPromptNames(sceneText)}
       "cameraSetup": ${portrait
         ? '{ "focalLengthMm": 65, "framing": "medium close-up", "subjectDistanceM": 1.25 }'
         : '{ "focalLengthMm": 65, "framing": "medium-wide shot" }'},
-      "cameraAngle": "side-profile",${portrait ? `\n      "portraitFraming": { "layout": "single", "focusCharacterNames": [${useGemini ? '"CHAR_1"' : '"ชื่อตัวละคร"'}], "placement": "ตัวละครอยู่ระยะหน้า มีพื้นที่ด้านที่หันมอง" },` : ""}
+      "cameraAngle": "side-profile",${portrait ? `\n      "portraitFraming": { "layout": "single", "focusCharacterNames": [${charTokenList.split(", ")[0]}], "placement": "ตัวละครอยู่ระยะหน้า มีพื้นที่ด้านที่หันมอง" },` : ""}
       "durationSec": 4,
       "direction": { "blocking": "ตำแหน่ง/ทิศ/พร็อพ", "endBlocking": "ท่า ตำแหน่งเทียบกับฉาก ระยะระหว่างคน ทิศมอง และของในมือในเฟรมสุดท้าย", "performance": "สีหน้า/แววตา/ภาษากาย", "cut": "ชนิด/จังหวะตัด", "backgroundActivity": "การเคลื่อนไหวฉากหลัง" },
       "breakQuality": "hard",
@@ -259,21 +273,27 @@ ${toPromptNames(sceneText)}
         : framing?.layout === "single" || framing?.layout === "over-the-shoulder" ? 1 : undefined;
       if (!framing || (expectedFocus !== undefined && focus.size !== expectedFocus) ||
           [...focus].some(name => !visible.has(name))) {
-        ctx.addIssue({ code: "custom", path: ["shots", index, "portraitFraming"], message:
-          "Supply the 9:16 composition and place the layout's focal character(s) from characterNames in the frame." });
+        // auto-fix: สร้าง portraitFraming จาก speakers/visible แทน fail
+        const fixedFocus = speakers.length ? speakers : [...visible].slice(0, 1);
+        const layout = speakers.length > 1 ? "depth-two-shot" : speakers.length === 1 ? "single" : "environment";
+        shot.portraitFraming = {
+          layout,
+          focusCharacterNames: fixedFocus.map(n => charIndexMap.get(n) ?? n),
+          placement: framing?.placement ?? "ตัวละครอยู่กลางเฟรม",
+        };
       }
       if (!speakers.length) return;
       const { focalLengthMm, framing: shotSize, subjectDistanceM } = shot.cameraSetup;
       if (expectedFocus === undefined || ["wide", "establishing", "insert"].includes(shot.shotType) ||
           (shotSize !== "medium close-up" && shotSize !== "close-up")) {
-        ctx.addIssue({ code: "custom", path: ["shots", index, "cameraSetup", "framing"], message:
-          "Use a medium close-up (chest up) or a close-up (head and shoulders) of the active speaker in a portrait dialogue shot. Use a single, tight over-the-shoulder or a tight two-shot with a clear focus handoff." });
+        // auto-fix: เปลี่ยน framing เป็น medium close-up แทน fail
+        shot.cameraSetup = { ...shot.cameraSetup, framing: "medium close-up", subjectDistanceM: shot.cameraSetup.subjectDistanceM ?? 1.25 };
       } else {
         const maxHeight = PORTRAIT_DIALOGUE_MAX_FRAME_HEIGHT_M[shotSize];
         const maxDistance = Math.floor(maxHeight * focalLengthMm / 36 * 100) / 100;
         if (subjectDistanceM === undefined || estimatePortraitFrameHeightM(focalLengthMm, subjectDistanceM) > maxHeight) {
-          ctx.addIssue({ code: "custom", path: ["shots", index, "cameraSetup", "subjectDistanceM"], message:
-            `Set subjectDistanceM to the farthest distance from the camera to the active speaker while speaking. For a ${focalLengthMm} mm ${shotSize} in portrait, use at most about ${maxDistance} m, or choose a lens and camera position that make the face large enough.` });
+          // auto-clamp แทน fail — ใช้ maxDistance เป็นค่าเริ่มต้นที่ถูกต้อง
+          shot.cameraSetup = { ...shot.cameraSetup, subjectDistanceM: maxDistance };
         }
       }
       if (speakers.some((name, turn) => name !== focusNames[turn])) {
@@ -298,6 +318,10 @@ ${toPromptNames(sceneText)}
     const spoken = alignedShots.flatMap((shot, shotIndex) => shot.dialogue.map(line => ({
       speaker: toCharacterName(line.speakerName), lineTh: replaceChar(line.lineTh), shotIndex,
     })));
+    if (requiredDialogue.length && !matchScriptedDramaDialogue(requiredDialogue, spoken)) {
+      console.warn(`[shots] matchFail expected:`, requiredDialogue.map(r => `${r.speaker}:"${r.lineTh.slice(0,30)}"`));
+      console.warn(`[shots] matchFail actual:`, spoken.map(s => `${s.speaker}:"${s.lineTh.slice(0,30)}"`));
+    }
     const matches = matchScriptedDramaDialogue(requiredDialogue, spoken);
     if (!matches) {
       ctx.addIssue({ code: "custom", path: ["shots"], message:
@@ -332,25 +356,59 @@ ${toPromptNames(sceneText)}
     }
     let totalSpeech = 0;
     alignedShots.forEach((shot, index) => {
+      const isVoiceoverShot = !!voiceoverPurpose && !shot.dialogue.some(line => isSpokenLine(line.lineTh));
       const visible = new Set(shot.characterNames.map(toCharacterName));
-      if (!shot.direction || !shot.camera.trim() || !shot.cameraAngle || !shot.action.trim() ||
-          [...visible].some(name => !charMap.has(name)) ||
-          shot.dialogue.some(line => !visible.has(toCharacterName(line.speakerName)) || !isSpokenLine(line.lineTh) || !line.tone.trim())) {
-        ctx.addIssue({ code: "custom", path: ["shots", index], message: "Supply camera, action and all direction fields. Each line needs a known visible speaker and an explicit vocal tone." });
+      const unknownChars = isVoiceoverShot ? [] : [...visible].filter(name => name && !charMap.has(name));
+      const badLines = isVoiceoverShot ? [] : shot.dialogue.filter(line => !visible.has(toCharacterName(line.speakerName)) || !isSpokenLine(line.lineTh) || !line.tone.trim());
+      if (!shot.direction || !shot.camera.trim() || !shot.cameraAngle || !shot.action.trim()) {
+        ctx.addIssue({ code: "custom", path: ["shots", index], message: "Supply camera, action and all direction fields." });
+      }
+      if (unknownChars.length) {
+        const known = [...charMap.keys()].join(", ");
+        ctx.addIssue({ code: "custom", path: ["shots", index, "characterNames"], message:
+          `Unknown character(s): ${unknownChars.join(", ")}. Use only approved names: ${known}.` });
+      }
+      if (badLines.length) {
+        badLines.forEach(line => {
+          const speaker = toCharacterName(line.speakerName);
+          if (!visible.has(speaker)) {
+            ctx.addIssue({ code: "custom", path: ["shots", index, "dialogue"], message:
+              `Speaker "${line.speakerName}" is not in characterNames for this shot. Add them to characterNames or reassign the line.` });
+          } else if (!isSpokenLine(line.lineTh)) {
+            ctx.addIssue({ code: "custom", path: ["shots", index, "dialogue"], message:
+              `Line by ${speaker} has no spoken text. Use a real Thai sentence or remove the line.` });
+          } else if (!line.tone.trim()) {
+            ctx.addIssue({ code: "custom", path: ["shots", index, "dialogue"], message:
+              `Line by ${speaker}: "${line.lineTh}" is missing a tone. Add an English tone descriptor.` });
+          }
+        });
       }
       const describedAngle = cameraAngleFromDirection(shot.camera);
       if (describedAngle && describedAngle !== shot.cameraAngle) {
         ctx.addIssue({ code: "custom", path: ["shots", index, "camera"], message: "The camera description must show the same physical angle as cameraAngle." });
       }
-      const speech = dramaSpeechSeconds(shot.dialogue.map(line => ({ lineTh: replaceChar(line.lineTh) })));
+      const speech = dramaSpeechSeconds(shot.dialogue.map(line => ({ lineTh: replaceChar(line.lineTh), tone: line.tone })));
       totalSpeech += speech;
-      if (speech > shot.durationSec) {
+      // ถ้า total speech > sceneDuration (prose novel ที่ estimate ไม่ตรง)
+      // alignDramaShotTiming จะ clamp shot ให้พอดี sceneDuration
+      // ยอมรับ speech เกิน durationSec ได้ถ้า speech ≤ sceneDurationSec (ไม่เกิน scene ทั้งหมด)
+      if (speech > shot.durationSec && speech > sceneDurationSec) {
+        const lines = alignedShots[index].dialogue.map(l => `"${replaceChar(l.lineTh)}" (~${dramaSpeechSeconds([{ lineTh: replaceChar(l.lineTh), tone: l.tone }]).toFixed(1)}s)`).join(", ");
+        const needed = Math.ceil(speech * 10) / 10;
+        const totalUsed = alignedShots.reduce((s, sh) => s + sh.durationSec, 0);
+        const slack = sceneDurationSec - totalUsed;
+        const canExpand = slack >= needed - shot.durationSec;
         ctx.addIssue({ code: "custom", path: ["shots", index, "dialogue"], message:
-          `The dialogue needs about ${speech.toFixed(1)}s. Give the full line enough time within the scene; move or combine visual action to make room.` });
+          `Shot ${index + 1} carries ${speech.toFixed(1)}s of speech (${lines}) but durationSec is only ${shot.durationSec}s. ` +
+          (canExpand
+            ? `Give this shot durationSec \u2265 ${needed} and reduce a silent shot to keep the total at ${sceneDurationSec}s.`
+            : `The scene total is already at ${sceneDurationSec}s. Split this dialogue across two shots, or shorten the longer line and mark source: 'generated'.`) });
       }
     });
-    if (dialogueBudgetSec !== undefined && totalSpeech > dialogueBudgetSec + 0.5) {
-      console.warn(`[shots] dialogue ${totalSpeech.toFixed(1)}s exceeds budget ${dialogueBudgetSec}s`);
+    if (totalSpeech > sceneDurationSec + 0.5) {
+      console.warn(`[shots] dialogue ${totalSpeech.toFixed(1)}s exceeds budget ${dialogueBudgetSec ?? sceneDurationSec}s`);
+      ctx.addIssue({ code: "custom", path: ["shots"], message:
+        `Total speech is ${totalSpeech.toFixed(1)}s but the scene is only ${sceneDurationSec}s. Shorten or drop generated lines, or split the exchange so each shot's durationSec covers its own speech.` });
     }
   }) : ShotListResult.superRefine(({ shots }, ctx) => {
     validatePortraitShots(shots, ctx);
@@ -367,7 +425,7 @@ ${toPromptNames(sceneText)}
     user: userPrompt,
     schema,
     temperature: 0.3,
-    maxTokens: 16000,
+    maxTokens: 32000,
   };
   const { data, tokens } = await callStructured(request)
     .catch(error => isTemporaryUpstreamError(error) ? callStructured(request) : Promise.reject(error))

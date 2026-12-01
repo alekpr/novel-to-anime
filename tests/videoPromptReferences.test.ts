@@ -106,7 +106,7 @@ it("binds shot props to H3 Picture slots and resolves only the actual speaker's 
   };
   expect(clipImageSlots(clip, resources)[0].key).toBe(outfitImageKeys(resources.chars[0])[0]);
   expect(clipImageSlots(clip, resources).at(-1)?.key).toBe(propImageKey(String(propId)));
-  const attached = [{ charId: String(speakerId), name: "Mali", audioRef: "ref.wav" }];
+  const attached = [{ charId: String(speakerId), name: "Mali", audioRef: "ref.wav", imageIndex: 1 }];
   expect(clipAudioSlots(clip, resources).attached).toEqual(attached);
   expect(clipAudioSlots({ ...clip, speakerCharacterIds: undefined }, resources).attached).toEqual(attached);
 
@@ -118,9 +118,9 @@ it("binds shot props to H3 Picture slots and resolves only the actual speaker's 
   vi.stubGlobal("fetch", fetchAudio);
   try {
     const form = await buildSendFormData(clip, String(projectId), resources);
-    expect(Array.from(form.keys())).toEqual(["promptVersion", "picture-1", "picture-2", "picture-3", "picture-4", `audio-${speakerId}`]);
+    expect(Array.from(form.keys())).toEqual(["promptVersion", "picture-1", "picture-2", "picture-3", "picture-4", `audio-${speakerId}-1`]);
     expect(form.get("picture-4")).toHaveProperty("name", "prop.png");
-    expect(form.get(`audio-${speakerId}`)).toHaveProperty("name", `${speakerId}.wav`);
+    expect(form.get(`audio-${speakerId}-1`)).toHaveProperty("name", `${speakerId}.wav`);
     expect(fetchAudio).toHaveBeenCalledExactlyOnceWith(`/api/characters/${speakerId}/audio-reference`);
   } finally {
     vi.unstubAllGlobals();

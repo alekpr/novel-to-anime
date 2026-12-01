@@ -60,6 +60,7 @@ const sceneSchema = new Schema({
     }, { _id: false }),
     default: undefined,
   },
+  voiceoverPurpose: { type: String, default: "" },
   shotsApproved: { type: Boolean, default: false },
   shotCount: { type: Number, default: 0 },
   totalDurationSec: { type: Number, default: 0 },

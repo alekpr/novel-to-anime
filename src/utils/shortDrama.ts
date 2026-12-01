@@ -54,18 +54,26 @@ export function fitsDramaScene(shots: DramaShot[], sceneDurationSec: unknown): b
 }
 
 export function alignDramaShotTiming<T extends DramaShot>(shots: T[], sceneDurationSec: number): T[] {
+  const sceneTicks = Math.round(sceneDurationSec * TICKS_PER_SECOND);
   const adjusted = shots.map(shot => {
     const lines = (shot.dialogue ?? []).map(line => ({
       lineTh: line && typeof line === "object" && "lineTh" in line ? line.lineTh : line,
+      tone: line && typeof line === "object" && "tone" in line ? line.tone : undefined,
     }));
     const speechSec = dramaSpeechSeconds(lines);
     if (speechSec <= shot.durationSec) return { ...shot };
     const needed = Math.ceil(speechSec * TICKS_PER_SECOND) / TICKS_PER_SECOND;
     return { ...shot, durationSec: Math.max(shot.durationSec, needed) };
   });
+  // clamp: ถ้า total speech > sceneDuration ให้ cap แต่ละ shot ไม่เกิน sceneDuration
+  // เพื่อให้ Pass 1/2 สามารถ redistribute ได้
+  for (const shot of adjusted) {
+    const ticks = Math.round(shot.durationSec * TICKS_PER_SECOND);
+    if (ticks > sceneTicks) shot.durationSec = sceneDurationSec;
+  }
   const lastFrame = shotTimeline(adjusted).at(-1)?.end ?? 0;
   let remaining = Math.round((sceneDurationSec - lastFrame) * TICKS_PER_SECOND);
-  // Make small corrections on silent shots while preserving the time allocated to speech.
+  // Pass 1: small corrections on silent shots (±0.5s each)
   for (const shot of adjusted) {
     if (remaining === 0) break;
     if (shot.dialogue?.length || shot.narration?.trim() || !Number.isFinite(shot.durationSec)) continue;
@@ -77,5 +85,37 @@ export function alignDramaShotTiming<T extends DramaShot>(shots: T[], sceneDurat
     shot.durationSec = (ticks + correction) / TICKS_PER_SECOND;
     remaining -= correction;
   }
-  return remaining === 0 ? adjusted : shots;
+  if (remaining === 0) return adjusted;
+  // Pass 2: large deficit — steal from longest silent shot or shrink longest dialogue shot
+  const byDuration = [...adjusted].sort((a, b) => b.durationSec - a.durationSec);
+  for (const shot of byDuration) {
+    if (remaining === 0) break;
+    const ticks = Math.round(shot.durationSec * TICKS_PER_SECOND);
+    const minTicks = shot.dialogue?.length
+      ? Math.min(
+          Math.ceil(dramaSpeechSeconds((shot.dialogue as { lineTh?: unknown; tone?: unknown }[]).map(l => ({ lineTh: l && typeof l === "object" && "lineTh" in l ? l.lineTh : l, tone: l && typeof l === "object" && "tone" in l ? l.tone : undefined }))) * TICKS_PER_SECOND),
+          sceneTicks  // cap: ไม่ให้ minTicks เกิน sceneDuration
+        )
+      : 5; // min 0.5s for silent
+    const correction = remaining > 0
+      ? remaining
+      : Math.max(remaining, minTicks - ticks);
+    shot.durationSec = (ticks + correction) / TICKS_PER_SECOND;
+    remaining -= correction;
+  }
+  if (remaining === 0) return adjusted;
+  // Pass 3: proportional scale — total still doesn't fit, scale all shots to fill sceneDuration exactly
+  const totalTicks = adjusted.reduce((s, sh) => s + Math.round(sh.durationSec * TICKS_PER_SECOND), 0);
+  if (totalTicks > 0) {
+    let assigned = 0;
+    adjusted.forEach((shot, i) => {
+      const isLast = i === adjusted.length - 1;
+      const ticks = isLast
+        ? sceneTicks - assigned
+        : Math.max(5, Math.round(Math.round(shot.durationSec * TICKS_PER_SECOND) / totalTicks * sceneTicks));
+      shot.durationSec = ticks / TICKS_PER_SECOND;
+      assigned += ticks;
+    });
+  }
+  return adjusted;
 }

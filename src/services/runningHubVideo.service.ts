@@ -17,9 +17,10 @@ import {
   createRunningHubTask, getRunningHubWorkflow, readRunningHubSettings, RunningHubError, runningHubTaskResult, uploadRunningHubImage,
 } from "./runningHub.service.js";
 import { planWorkflow } from "../utils/runningHubWorkflow.js";
-import { supportedReferenceImage, validPictureSlots, videoDuration, videoRatio, supportedReferenceAudio, MAX_REFERENCE_AUDIOS } from "../utils/videoClipInputs.js";
+import { supportedReferenceImage, validPictureSlots, videoDuration, videoRatio, supportedReferenceAudio, MAX_REFERENCE_AUDIOS, type AudioSlot } from "../utils/videoClipInputs.js";
 import { isDramaClipDuration } from "../utils/shortDrama.js";
 import { usesLatinVideoPrompt } from "../utils/videoPromptLanguage.js";
+import { projectRunningHubPreviewCache } from "./storageCleanup.service.js";
 
 export const runningHubVideoKey = "runninghub-video";
 type VideoScene = {
@@ -30,8 +31,8 @@ type VideoScene = {
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 const runMediaTool = promisify(execFile);
 const generatedPrefix = "/generated-videos/";
-const assetPath = (key: string) => path.join(config.dataDir, "assets", key);
-const videoDirectory = (task: StoredTask) => `${task.projectId}/runninghub/${task._id}`;
+const assetPath = (key: string) => path.join(config.dataDir, "projects", key);
+const videoDirectory = (task: StoredTask) => `${task.projectId}/videos/runninghub/${task._id}`;
 
 async function getClip(sceneId: string, clipCode: string) {
   if (!isObjectIdOrHexString(sceneId)) throw new RunningHubError(404, "ไม่พบซีน");
@@ -100,10 +101,11 @@ export async function submitRunningHubVideo(sceneId: string, clipCode: string, f
     if (!(await Promise.all(files.map(validateReferenceFile))).every(Boolean)) {
       throw new RunningHubError(422, "ใช้ภาพ PNG, JPG หรือ WebP ขนาดไม่เกิน 10 MB ต่อภาพ");
     }
-    // Audio references (optional, max 3)
-    const audioEntries: { charId: string; file: File }[] = []
+    // Audio references (optional, max 3) — key format: audio-{charId}-{imageIndex}
+    const audioEntries: { imageIndex: number; file: File }[] = []
     for (const [key, value] of form.entries()) {
-      if (/^audio-[a-f0-9]{24}$/i.test(key) && isFile(value)) audioEntries.push({ charId: key.slice(6), file: value })
+      const match = /^audio-[a-f0-9]{24}-(\d+)$/i.exec(key)
+      if (match && isFile(value)) audioEntries.push({ imageIndex: Number(match[1]), file: value })
     }
     if (audioEntries.length > MAX_REFERENCE_AUDIOS) throw new RunningHubError(422, `ส่ง audio อ้างอิงได้สูงสุด ${MAX_REFERENCE_AUDIOS} ไฟล์`);
     if (audioEntries.some(({ file }) => !supportedReferenceAudio(file.name, file.size))) {
@@ -128,16 +130,16 @@ export async function submitRunningHubVideo(sceneId: string, clipCode: string, f
       const graph = await getRunningHubWorkflow(settings.apiKey, settings.workflowId);
       const request = planWorkflow(graph);
       const input = { prompt: promptText, ratio, duration: declaredDuration ?? clip.durationSec };
-      request({ ...input, imagePaths: slots.map(() => "check"), audioPaths: audioEntries.map(() => "check") });
+      request({ ...input, imagePaths: slots.map(() => "check"), audioSlots: audioEntries.map(({ imageIndex }) => ({ imageIndex, path: "check" })) });
       const imagePaths: string[] = [];
       for (const file of files) imagePaths.push(await uploadRunningHubImage(settings.apiKey, file));
-      const audioPaths: string[] = [];
-      for (const { file } of audioEntries) audioPaths.push(await uploadRunningHubImage(settings.apiKey, file));
+      const audioSlots: AudioSlot[] = [];
+      for (const { imageIndex, file } of audioEntries) audioSlots.push({ imageIndex, path: await uploadRunningHubImage(settings.apiKey, file) });
       if ((await getClip(sceneId, clipCode)).generationKey !== generationKey) {
         throw new RunningHubError(409, "พรอมป์เปลี่ยนระหว่างเตรียมภาพ กรุณาตรวจคลิปอีกครั้ง");
       }
       creating = true;
-      const response = await createRunningHubTask(settings.apiKey, settings.workflowId, request({ ...input, imagePaths, audioPaths }));
+      const response = await createRunningHubTask(settings.apiKey, settings.workflowId, request({ ...input, imagePaths, audioSlots }));
       task.runninghubTaskId = response.taskId;
       task.status = response.taskStatus?.toUpperCase() === "RUNNING" ? "running" : "queued";
       task.startedAt = new Date();
@@ -214,6 +216,10 @@ async function saveVideo(url: URL, ext: string, task: StoredTask, index: number)
     });
     await pipeline(Readable.fromWeb(response.body as ReadableStream), limit, createWriteStream(partial));
     await rename(partial, destination);
+    await GenerationTask.updateOne(
+      { _id: task._id },
+      { $unset: { [`outputs.${index - 1}.localDeletedAt`]: "" } },
+    );
     return generatedPrefix + key;
   } catch {
     await rm(partial, { force: true }).catch(() => {});
@@ -283,8 +289,14 @@ export async function runningHubFootageFile(jobId: string, index: number) {
   const existing = preparingFootage.get(key);
   if (existing) return existing;
   const work = withProjectActivity(String(task.projectId), async () => {
-    const destination = assetPath(`${videoDirectory(task)}/footage-${index}.mp4`);
+    const projectId = String(task.projectId);
+    const destination = await projectRunningHubPreviewCache(projectId, String(task._id), index);
     if ((await stat(destination).catch(() => undefined))?.size) return destination;
+    const legacy = assetPath(`${videoDirectory(task)}/footage-${index}.mp4`);
+    if ((await stat(legacy).catch(() => undefined))?.size) {
+      await rename(legacy, destination);
+      return destination;
+    }
     const source = await storedVideoPath(task, index);
     await mkdir(path.dirname(destination), { recursive: true });
     await normalizeFootage(source, destination);

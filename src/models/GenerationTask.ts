@@ -2,6 +2,9 @@ import { Schema, model, Types } from "mongoose";
 
 const generationOutputSchema = new Schema({
   url: String, sourceUrl: String, type: String, assetId: Types.ObjectId,
+  packageExportedAt: { type: Date, default: null },
+  workspaceSavedAt: { type: Date, default: null },
+  localDeletedAt: { type: Date, default: null },
 }, { _id: false });
 
 const generationTaskSchema = new Schema({
@@ -29,6 +32,7 @@ const generationTaskSchema = new Schema({
   cost: { credits: { type: Number, default: null } },
   startedAt: { type: Date, default: null },
   finishedAt: { type: Date, default: null },
+  localFilesDeletedAt: { type: Date, default: null },
 }, { timestamps: true });
 
 generationTaskSchema.index({ projectId: 1, status: 1 });

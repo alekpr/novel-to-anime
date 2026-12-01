@@ -30,3 +30,29 @@ export function videoPromptStructure(prompt: string) {
   const duration = videoDuration(prompt) ?? (legacyDuration ? Number(legacyDuration) : undefined);
   return JSON.stringify({ tags, bindings, shots, ratio: videoRatio(prompt), duration });
 }
+
+/**
+ * Fields that a comment-driven revision must never change. Camera, framing,
+ * blocking, performance and sound are deliberately excluded because those are
+ * the details the user is expected to revise after reviewing a generated video.
+ */
+export function videoPromptRevisionInvariant(prompt: string) {
+  const tags = [...new Set(Array.from(prompt.matchAll(/<(Subject|Picture)\s+(\d+)>/gi), ([, label, index]) =>
+    `${label.toLowerCase()} ${index}`))].sort();
+  const bindings = Array.from(prompt.matchAll(/^<Subject\s+(\d+)>(?::| is\b)[^\r\n]*/gmi), ([line, subject]) =>
+    Array.from(line.matchAll(/<Picture\s+(\d+)>/gi), ([, picture]) => `${subject}:${picture}`)).flat().sort();
+  const shots = prompt.split(/(?=^\[Shot\s+\d+\](?:\s|$))/mi).flatMap(shot => {
+    const heading = shot.match(/^\[Shot\s+(\d+)\]\s+(\d{2}:\d{2}\.\d{3})\s*[–—-]\s*(\d{2}:\d{2}\.\d{3})\./i);
+    if (!heading) return [];
+    return [{
+      shotNum: heading[1],
+      start: heading[2],
+      end: heading[3],
+      lines: Array.from(shot.matchAll(/<Subject\s+(\d+)>\s*\(S(\d+|\?)\)[^<>\r\n]*(<d>[\s\S]*?<\/d>)/gi),
+        ([, subject, speaker, spoken]) => [subject, speaker, spoken]),
+    }];
+  });
+  const legacyDuration = prompt.match(/\bThe target is a (\d+(?:\.\d+)?)-second\b/i)?.[1];
+  const duration = videoDuration(prompt) ?? (legacyDuration ? Number(legacyDuration) : undefined);
+  return JSON.stringify({ tags, bindings, shots, ratio: videoRatio(prompt), duration });
+}

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { callStructured, LLMOutputValidationError, LLMRequestError } from "../llm/client.js";
 import { GenerationTask } from "../models/GenerationTask.js";
 import { Scene } from "../models/Scene.js";
-import { usesLatinVideoPrompt, videoPromptStructure } from "../utils/videoPromptLanguage.js";
+import { usesLatinVideoPrompt, videoPromptRevisionInvariant } from "../utils/videoPromptLanguage.js";
 import { withProjectActivity } from "./projectLifecycle.service.js";
 import { runningHubVideoKey } from "./runningHubVideo.service.js";
 
@@ -56,20 +56,20 @@ export async function reviseVideoPrompt(sceneId: string, clipCode: string, input
       throw new VideoPromptRevisionError(409, "รอให้คลิปที่กำลังสร้างเสร็จก่อนปรับพรอมป์");
     }
 
-    const structure = videoPromptStructure(original);
+    const invariant = videoPromptRevisionInvariant(original);
     const schema = z.object({ videoPrompt: z.string().trim().min(1).max(Math.max(30_000, original.length + 2000)) })
       .refine(({ videoPrompt }) => videoPrompt !== original.trim() &&
-        usesLatinVideoPrompt(videoPrompt) && videoPromptStructure(videoPrompt) === structure &&
+        usesLatinVideoPrompt(videoPrompt) && videoPromptRevisionInvariant(videoPrompt) === invariant &&
         !/^\s*Vocal direction\s*:/im.test(videoPrompt),
-      "Write the entire prompt in English, preserving shot headings and timing, camera angles, lens and framing labels, picture and subject IDs, and the exact dialogue tags and their speakers. Put English voice cues beside the speaker.");
+      "Write the entire prompt in English. Preserve aspect ratio, duration, every shot number and timestamp, Picture/Subject identity and binding, plus every exact dialogue tag with its assigned Subject and speaker ID. Apply the requested camera, framing, blocking, performance or sound changes without changing those locked fields.");
     let videoPrompt: string;
     try {
       const { data } = await callStructured({
-        system: "Revise this production video prompt using the user's feedback. Write the entire result in idiomatic English, including headings, descriptions of reference images, outfits and locations, camera directions, performance, sound, and inline vocal delivery. Translate any non-English production text anywhere in the original, even in sections the feedback does not mention. Refer to people by subject number or use an English description. Only the dialogue within existing <d> tags stays in its original language. Copy each entire <d> block exactly with its assigned speaker and shot. Keep delivery cues immediately before their dialogue tags. Preserve duration, aspect ratio, reference identity and numbering, shot headings and timing, camera angle and lens/framing labels, speaker IDs, and the existing prompt format. Replace any standalone Vocal direction label with an inline English cue. Return JSON with the complete revised videoPrompt.",
+        system: "Revise this production video prompt using the user's feedback. Write the entire result in idiomatic English, including headings, reference descriptions, outfits, locations, camera directions, performance, sound, and inline vocal delivery. Translate any non-English production direction; only dialogue inside existing <d> tags stays in its original language. LOCKED: preserve the aspect ratio, total duration, every shot number and exact start/end timestamp, every Picture/Subject number and binding, and each complete <d> block verbatim with its assigned Subject and speaker ID in the same shot. EDITABLE: camera angle, lens/framing, camera distance, blocking, action, performance, vocal delivery and sound may and should change when requested by the feedback. Keep delivery cues immediately before dialogue tags. Never add or remove a shot, reference, speaker or dialogue line. Replace any standalone Vocal direction label with an inline English cue. Return JSON with the complete revised videoPrompt.",
         user: JSON.stringify({ currentPrompt: original, feedback: input.comment }),
         schema,
         temperature: 0.2,
-        maxRetries: 1,
+        maxRetries: 2,
       });
       videoPrompt = data.videoPrompt;
     } catch (error) {

@@ -55,18 +55,20 @@ function ProjectSettingsDialog({ projectId, onClose }: { projectId: string; onCl
   const [artStyle, setArtStyle] = useState('')
   const [promptPrefix, setPromptPrefix] = useState('')
   const [negativePrompt, setNegativePrompt] = useState('')
+  const [narratorVoiceId, setNarratorVoiceId] = useState('')
 
   useEffect(() => {
     if (!project) return
     setRatio(project.styleGuide?.aspectRatio ?? '16:9')
-    setArtStyle(project.styleGuide?.artStyle ?? 'anime cel-shaded')
+    setArtStyle(project.styleGuide?.artStyle ?? 'cinematic live-action')
     setPromptPrefix(project.styleGuide?.promptPrefix ?? 'DY')
     setNegativePrompt(project.styleGuide?.negativePrompt ?? '')
+    setNarratorVoiceId(project.narratorVoiceId ?? '')
   }, [project])
 
   const save = useMutation({
     mutationFn: () => projectsApi.updateSettings(projectId, {
-      aspectRatio: ratio, artStyle, promptPrefix, negativePrompt,
+      aspectRatio: ratio, artStyle, promptPrefix, negativePrompt, narratorVoiceId: narratorVoiceId || null,
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['project', projectId] })
@@ -117,6 +119,12 @@ function ProjectSettingsDialog({ projectId, onClose }: { projectId: string; onCl
             <label className="block text-xs font-medium text-gray-600 mb-1">Negative Prompt</label>
             <textarea value={negativePrompt} onChange={e => setNegativePrompt(e.target.value)} rows={2}
               className="w-full border rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-blue-400 resize-none" />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-gray-600 mb-1">Narrator Voice ID <span className="text-gray-400 font-normal">(ElevenLabs — ใช้เป็น voiceover fallback)</span></label>
+            <input value={narratorVoiceId} onChange={e => setNarratorVoiceId(e.target.value)}
+              placeholder="เว้นว่างเพื่อใช้ voice ของตัวละครหลักอัตโนมัติ"
+              className="w-full border rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-1 focus:ring-blue-400" />
           </div>
         </div>
         <div className="flex justify-end gap-2 pt-1">

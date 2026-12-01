@@ -101,18 +101,18 @@ export function ImageWorkspaceControls({ resources }: { resources: EpisodeImageR
   )
 }
 
-function ReferenceImagePreview({ file }: { file: File }) {
+function ReferenceImagePreview({ file, url, name }: { file?: File; url?: string; name: string }) {
   const titleId = useId()
   const preview = useRef<HTMLImageElement>(null)
   const enlarged = useRef<HTMLImageElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
 
   useEffect(() => {
-    const url = URL.createObjectURL(file)
-    if (preview.current) preview.current.src = url
-    if (dialog.current?.open && enlarged.current) enlarged.current.src = url
-    return () => URL.revokeObjectURL(url)
-  }, [file])
+    const source = file ? URL.createObjectURL(file) : url
+    if (source && preview.current) preview.current.src = source
+    if (source && dialog.current?.open && enlarged.current) enlarged.current.src = source
+    return () => { if (file && source) URL.revokeObjectURL(source) }
+  }, [file, url])
 
   function showPreview() {
     const src = preview.current?.getAttribute('src')
@@ -123,7 +123,7 @@ function ReferenceImagePreview({ file }: { file: File }) {
 
   return (
     <>
-      <button type="button" aria-label={`ดูภาพขนาดใหญ่ ${file.name}`} aria-haspopup="dialog"
+      <button type="button" aria-label={`ดูภาพขนาดใหญ่ ${name}`} aria-haspopup="dialog"
         onClick={showPreview}
         className="w-36 shrink-0 cursor-zoom-in overflow-hidden rounded-lg border border-slate-300 bg-slate-50 hover:border-blue-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 sm:w-48">
         <img ref={preview} alt="" className="block h-auto max-h-64 w-full object-contain" />
@@ -135,13 +135,13 @@ function ReferenceImagePreview({ file }: { file: File }) {
         className="m-auto w-[94vw] max-w-7xl overflow-hidden rounded-xl border border-slate-700 bg-slate-950 text-white shadow-2xl backdrop:bg-black/80">
         <div>
           <div className="flex items-center justify-between gap-3 border-b border-slate-700 px-3 py-2 sm:px-4">
-            <h3 id={titleId} title={file.name} className="min-w-0 truncate text-sm font-medium">{file.name}</h3>
+            <h3 id={titleId} title={name} className="min-w-0 truncate text-sm font-medium">{name}</h3>
             <button type="button" autoFocus onClick={() => dialog.current?.close()}
               className="shrink-0 rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2">
               ปิด
             </button>
           </div>
-          <img ref={enlarged} alt={file.name} className="block h-[min(75dvh,960px)] w-full object-contain p-2 sm:p-4" />
+          <img ref={enlarged} alt={name} className="block h-[min(75dvh,960px)] w-full object-contain p-2 sm:p-4" />
         </div>
       </dialog>
     </>
@@ -152,7 +152,8 @@ export function ImageResourceSlot({ slotKey, resources }: { slotKey: string; res
   const qc = useQueryClient()
   const { projectId } = resources
   const reference = resources.references[slotKey]
-  const file = reference?.status === 'ready' ? reference.file : undefined
+  const file = reference?.status === 'ready' && reference.source === 'local' ? reference.file : undefined
+  const url = reference?.status === 'ready' && reference.source === 'server' ? reference.url : undefined
   const mutationKey = referenceUpdateKey(projectId)
   const updatingRef = useIsMutating({ mutationKey }) > 0
   const updateRef = useMutation({
@@ -178,7 +179,7 @@ export function ImageResourceSlot({ slotKey, resources }: { slotKey: string; res
   const updated = promptUpdates.length - failed.length
   return (
     <div className="mt-2 flex flex-wrap items-start gap-3 rounded-lg border bg-white p-3">
-      {file && <ReferenceImagePreview file={file} />}
+      {reference?.status === 'ready' && <ReferenceImagePreview file={file} url={url} name={reference.name} />}
       <div className="min-w-0 flex-1 basis-40 space-y-2">
         <div>
           <p className="text-xs font-medium">ภาพอ้างอิง</p>
@@ -199,7 +200,7 @@ export function ImageResourceSlot({ slotKey, resources }: { slotKey: string; res
             onClick={async () => { if (await resources.selectImage(slotKey)) updateRef.reset() }}>
             {resources.busy === slotKey ? 'กำลังเชื่อม…' : reference ? 'เปลี่ยนภาพ' : 'เลือกภาพ'}
           </button>
-          {file && (
+          {reference?.status === 'ready' && (
             <button type="button" className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
               title="วิเคราะห์ภาพและสร้าง Video Prompt ใหม่สำหรับซีนที่ใช้ภาพนี้" disabled={busy || updatingRef} onClick={() => updateRef.mutate()}>
               อัปเดต Ref

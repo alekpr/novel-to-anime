@@ -75,7 +75,7 @@ export async function runSceneBreakdown(
   const userPrompt = `
 ## Target EP duration
 ${shortDrama
-  ? `${targetEpDurationSec} วินาทีพอดี คำนวณได้อย่างน้อย ${minimumScenes} ซีน เลือกจำนวนจริงตามเนื้อเรื่อง หนึ่งซีนสร้างหนึ่งคลิป ให้ estDurationSec ของทุกซีนเป็นจำนวนเต็ม ${DRAMA_MIN_CLIP_SECONDS}–${DRAMA_MAX_CLIP_SECONDS} วินาที และผลรวมตรงกับเวลาของตอน ส่ง entry, exit, openingAngle, closingAngle และ dialogueBudgetSec ทุกซีน มุมใช้ ${DRAMA_CAMERA_ANGLES.join(", ")} พร้อม supportingLocations สำหรับสถานที่รองที่เห็นจากสถานที่หลัก และ wardrobe โดยใช้ชื่อชุดจากรายการเมื่อกำหนดได้`
+  ? `${targetEpDurationSec} วินาทีพอดี คำนวณได้อย่างน้อย ${minimumScenes} ซีน เลือกจำนวนจริงตามเนื้อเรื่อง หนึ่งซีนสร้างหนึ่งคลิป ให้ estDurationSec ของทุกซีนเป็นจำนวนเต็ม ${DRAMA_MIN_CLIP_SECONDS}–${DRAMA_MAX_CLIP_SECONDS} วินาที และผลรวมตรงกับเวลาของตอน ส่ง entry, exit, openingAngle, closingAngle และ dialogueBudgetSec ทุกซีน สำหรับซีนที่ไม่มีบทพูดแต่มีเสียงบรรยายให้ระบุ voiceoverPurpose แทน dialoguePurpose มุมใช้ ${DRAMA_CAMERA_ANGLES.join(", ")} พร้อม supportingLocations สำหรับสถานที่รองที่เห็นจากสถานที่หลัก และ wardrobe โดยใช้ชื่อชุดจากรายการเมื่อกำหนดได้`
   : `อย่างน้อย ${targetEpDurationSec} วินาที — รวม estDurationSec ทุก scene ต้องได้ถึงเป้าหมายนี้`}
 ${isPortraitRatio(aspectRatio) ? `\nเฟรมแนวตั้ง ${aspectRatio} ให้ entry และ exit บอกว่าใครหรืออะไรเป็นจุดสนใจ และวางคนที่เหลื่อมกันตามความลึกเมื่อมีบทโต้ตอบ จัดมุมรอยต่อให้ยังอ่านสายตาและการเคลื่อนไหวได้ในเฟรมแคบ` : ""}
 ${project?.genre ? `
@@ -109,7 +109,7 @@ Assign every labelled dialogue paragraph once, in source order, with its complet
       ${charField},
       "fromParagraph": 0,
       "toParagraph": 5,
-      "estDurationSec": ${shortDrama ? 12 : 45}${shortDrama ? ', "entry": "สภาพเปิด", "exit": "สภาพจบ", "continuesPrevious": false, "openingAngle": "side-profile", "closingAngle": "frontal", "dialoguePurpose": "ข้อมูลหรือการตัดสินใจเดียวที่คำพูดขยับ หรือสตริงว่างสำหรับซีนภาพล้วน", "dialogueBudgetSec": 3, "supportingLocations": [], "wardrobe": {}' : ""}
+      "estDurationSec": ${shortDrama ? 12 : 45}${shortDrama ? ', "entry": "สภาพเปิด", "exit": "สภาพจบ", "continuesPrevious": false, "openingAngle": "side-profile", "closingAngle": "frontal", "dialoguePurpose": "ข้อมูลหรือการตัดสินใจเดียวที่คำพูดขยับ หรือสตริงว่างสำหรับซีนภาพล้วน", "voiceoverPurpose": "สิ่งที่เสียงบรรยายสื่อในซีนนี้ หรือสตริงว่างถ้าไม่มี", "dialogueBudgetSec": 3, "supportingLocations": [], "wardrobe": {}' : ""}
     }
   ]
 }
@@ -147,10 +147,16 @@ Assign every labelled dialogue paragraph once, in source order, with its complet
       const budget = scene.dialogueBudgetSec;
       const sourceDialogue = dialogueInRange(scene.fromParagraph, scene.toParagraph);
       const minimumSpeech = dramaSpeechSeconds(sourceDialogue);
-      if (sourceDialogue.length && (!scene.dialoguePurpose || minimumSpeech > scene.estDurationSec ||
-          sourceDialogue.some(line => claimedDialogueParagraphs.has(line.idx)))) {
+      const minSceneDur = Math.ceil(minimumSpeech + 2); // speech + 2s visual buffer
+      if (sourceDialogue.length && sourceDialogue.some(line => claimedDialogueParagraphs.has(line.idx))) {
         ctx.addIssue({ code: "custom", path: ["scenes", index], message:
-          `The dialogue in this paragraph range needs about ${minimumSpeech.toFixed(1)}s. Assign it once, give it enough scene time, and describe its purpose.` });
+          `Dialogue paragraphs ${sourceDialogue.map(l => l.idx).join(", ")} are already assigned to another scene. Each paragraph must appear in exactly one scene.` });
+      } else if (sourceDialogue.length && !scene.dialoguePurpose) {
+        ctx.addIssue({ code: "custom", path: ["scenes", index, "dialoguePurpose"], message:
+          `This scene contains scripted dialogue (~${minimumSpeech.toFixed(1)}s). Set dialoguePurpose to describe what the exchange achieves.` });
+      } else if (sourceDialogue.length && minimumSpeech > scene.estDurationSec) {
+        ctx.addIssue({ code: "custom", path: ["scenes", index, "estDurationSec"], message:
+          `The scripted dialogue needs ~${minimumSpeech.toFixed(1)}s to speak naturally. Set estDurationSec to at least ${minSceneDur}s (speech + 2s for action), then reduce another scene by the same amount to keep the episode total at ${targetEpDurationSec}s.` });
       }
       if (previous && scene.fromParagraph < previous.fromParagraph) {
         ctx.addIssue({ code: "custom", path: ["scenes", index, "fromParagraph"], message:
@@ -226,6 +232,25 @@ Assign every labelled dialogue paragraph once, in source order, with its complet
     });
   }
 
+  // shortDrama: clamp estDurationSec ให้ ≥ speech + 2s buffer แล้ว redistribute ส่วนที่เกินออกจาก scene อื่น
+  // ใช้ scriptedDramaDialogue ถ้ามี ไม่งั้น fallback ไปที่ dialogueBudgetSec
+  if (shortDrama) {
+    for (const sc of data.scenes) {
+      const scriptedSpeech = dramaSpeechSeconds(dialogueInRange(sc.fromParagraph, sc.toParagraph));
+      const speech = scriptedSpeech > 0 ? scriptedSpeech : (sc.dialogueBudgetSec ?? 0);
+      if (!speech) continue;
+      const minDur = Math.min(Math.ceil(speech + 2), DRAMA_MAX_CLIP_SECONDS);
+      if (sc.estDurationSec >= minDur) continue;
+      const deficit = minDur - sc.estDurationSec;
+      sc.estDurationSec = minDur;
+      // ดึงเวลาคืนจาก scene ที่ยาวที่สุดที่ยังลดได้
+      const donor = data.scenes
+        .filter(other => other !== sc && other.estDurationSec - deficit >= DRAMA_MIN_CLIP_SECONDS)
+        .sort((a, b) => b.estDurationSec - a.estDurationSec)[0];
+      if (donor) donor.estDurationSec -= deficit;
+    }
+  }
+
   // reset S2/S3/S4 ของ EP นี้ก่อนสร้างใหม่
   const oldScenes = await Scene.find({ episodeId }).select("_id").lean();
   const oldSceneIds = oldScenes.map(s => s._id);
@@ -266,6 +291,7 @@ Assign every labelled dialogue paragraph once, in source order, with its complet
         exit: replaceIndexes(s.exit, charReverseMap, locReverseMap),
         continuesPrevious: s.continuesPrevious,
         dialoguePurpose: replaceIndexes(s.dialoguePurpose, charReverseMap, locReverseMap),
+        voiceoverPurpose: replaceIndexes(s.voiceoverPurpose ?? "", charReverseMap, locReverseMap),
         dialogueBudgetSec: dialogueInRange(s.fromParagraph, s.toParagraph).length
           ? Math.ceil(dramaSpeechSeconds(dialogueInRange(s.fromParagraph, s.toParagraph)) * 10) / 10
           : s.dialogueBudgetSec,
