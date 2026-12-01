@@ -16,11 +16,11 @@ import { queues } from "../queues/jobRunner.js";
 import { DRAMA_MAX_CLIP_SECONDS, DRAMA_MIN_CLIP_SECONDS, DRAMA_REPLAN_MESSAGE, alignDramaShotTiming, fitsDramaScene, hasInvalidDramaScenes, isDramaClipDuration, minimumDramaShotDuration, plannedActionOnlySeconds, shotTimeline, type DramaActionBeat } from "../utils/shortDrama.js";
 import { dramaSceneTiming } from "../utils/dramaSceneTiming.js";
 import { dramaSpeechSeconds, hasSpecificActingCue, isImmediateScriptedReply, isOffscreenAudioSource, isSpokenLine, matchScriptedDramaDialogue, plannedDramaDialogue, resolveCastName, resolveScriptedSpeaker, scriptedDramaDialogue, splitMergedDramaDialogue, type AddedDramaLine } from "../utils/dramaDialogue.js";
-import { CAMERA_FRAMINGS, CAMERA_MOVEMENTS, cameraAngleFromDirection, cameraDirectionMatchesAngle, cameraMovementFromDirection, DRAMA_CAMERA_ANGLES, distinctDramaAngles, fitPortraitFocus,
+import { CAMERA_FRAMINGS, CAMERA_MOVEMENTS, cameraAngleFromDirection, cameraDirectionMatchesAngle, cameraMovementFromDirection, DRAMA_CAMERA_ANGLES, DRAMA_CAMERA_LABELS, distinctDramaAngles, fitPortraitFocus,
   isPortraitRatio, portraitFocusCount, type DramaCameraAngle } from "../utils/dramaCamera.js";
 import { config } from "../config/index.js";
 import { continuesFromNeighbor, readSceneHandoffs } from "./sceneCameraHandoff.js";
-import { planShotRepair } from "./shotRepair.js";
+import { adjustBoundaryCamera, planShotRepair } from "./shotRepair.js";
 import { sceneOutfit, wardrobeFromReferenceEdits, wardrobeReferenceCharacterId, type SceneWardrobe } from "../utils/sceneWardrobe.js";
 
 type SceneLean = Record<string, any>;
@@ -49,11 +49,15 @@ export class ShotGenerationError extends Error {
 }
 
 function explainShotValidation(error: LLMOutputValidationError) {
-  return [...new Set((error.issues ?? []).map(({ path, message }) => {
+  return [...new Set((error.issues ?? []).map(issue => {
+    const { path, message } = issue;
     const shot = typeof path[1] === "number" ? `ช็อต ${path[1] + 1} ` : "";
     if (path.includes("depthOfField")) return `${shot}ขาดคำกำกับระยะชัด`;
     if (path.includes("portraitFraming") || path.includes("framing")) return `${shot}เฟรมแนวตั้งหรือจุดโฟกัสไม่ตรงกับผู้พูด`;
-    if (path.includes("cameraAngle")) return `${shot}มุมกล้องเปิดหรือปิดไม่เข้ากับรอยต่อคลิป`;
+    if (path.includes("cameraAngle")) {
+      const handoff = issue.code === "custom" ? issue.params?.cameraHandoff : undefined;
+      return `${shot}${typeof handoff === "string" ? handoff : "ข้อมูลมุมกล้องไม่ครบหรือไม่ตรงกับคำอธิบาย"}`;
+    }
     if (path.includes("cameraMovement") || path.includes("cameraMovementType")) return `${shot}ข้อมูลการเคลื่อนกล้องไม่ครบหรือขัดกัน`;
     if (path.includes("camera") || path.includes("cameraSetup")) return `${shot}ข้อมูลมุมกล้องหรือเลนส์ขาดหรือขัดกัน`;
     if (path.includes("endBlocking")) return `${shot}ขาดตำแหน่งตัวละครและพร็อพในเฟรมสุดท้าย`;
@@ -306,6 +310,12 @@ async function generateShotsForScene(
     ? [neighbor.sceneCode, neighbor.angle, neighbor.camera, includeFrame ? neighbor.frame : undefined]
       .filter((value): value is string => !!value).map(toPromptNames).join(" | ")
     : "none";
+  const boundaryAngles = (angle?: DramaCameraAngle) => angle
+    ? DRAMA_CAMERA_ANGLES.filter(candidate => distinctDramaAngles(candidate, angle)) : undefined;
+  const openingAngles = boundaryAngles(previous?.angle);
+  const closingAngles = boundaryAngles(next?.angle);
+  const singleShotAngles = openingAngles && closingAngles
+    ? openingAngles.filter(angle => closingAngles.includes(angle)) : undefined;
   const continuing = continuesFromNeighbor(scene, previous);
   const insertedExit = scene.dramaBeat?.manualInsert && next && continuesFromNeighbor(next, scene) ? next.frame : undefined;
   const openingHandoff = continuing ? `Same-place, same-time opening: match the final physical blocking of ${previous?.sceneCode ?? "the previous clip"}${previous?.crossEpisode ? " at the end of the previous episode" : ""}.
@@ -498,6 +508,9 @@ Previous scene closing shot: ${handoffText(previous, !continuing)}
 Next scene opening shot: ${handoffText(next)}
 Choose the opening and closing camera angles from the scripted beat, active speaker, and performance. When an adjacent shot already exists, use a visibly different physical camera angle while maintaining continuity.
 cameraAngle values: ${DRAMA_CAMERA_ANGLES.join(", ")}. A front/three-quarter, three-quarter/profile, or high/overhead pair is too similar at a scene cut.
+${openingAngles ? `Allowed opening cameraAngle after ${previous?.sceneCode}: ${openingAngles.join(", ")}.` : ""}
+${closingAngles ? `Allowed closing cameraAngle before ${next?.sceneCode}: ${closingAngles.join(", ")}.` : ""}
+${singleShotAngles ? `For a single-shot clip, its cameraAngle must satisfy both cuts: ${singleShotAngles.join(", ")}.` : ""}
 Render this scene as one clip. ${flexibleDuration ? "The sum of shot durations must be your chosen whole-second clip duration." : explicitDuration !== undefined ? `Fit the complete replacement to exactly ${sceneDurationSec}s.` : `Fit the shots to ${sceneDurationSec}s if possible. If the required dialogue or planned action genuinely needs more time, the system can extend the clip to the shortest whole-second duration that fits, at most ${DRAMA_MAX_CLIP_SECONDS}s. Do not add content to justify a longer duration.`} End on the planned handoff.
 Generate only this beat. Keep approved names and preserve the original spoken language.` : `
 ${openingHandoff}
@@ -729,12 +742,16 @@ Approved caller-side location names: ${JSON.stringify([...callerLocationsByName.
     const first = alignedShots[0].cameraAngle;
     const last = alignedShots.at(-1)?.cameraAngle;
     if (!first || (previous?.angle && !distinctDramaAngles(first, previous.angle))) {
-      ctx.addIssue({ code: "custom", path: ["shots", 0, "cameraAngle"], message:
-        `Choose an opening angle for the story beat, distinct from the previous actual closing angle (${previous?.angle ?? "none"}).` });
+      ctx.addIssue({ code: "custom", path: ["shots", 0, "cameraAngle"],
+        message: openingAngles ? `Use one allowed opening angle after ${previous?.sceneCode}: ${openingAngles.join(", ")}.` : "Give the opening shot a physical camera angle.",
+        ...(first && previous?.angle && { params: { cameraHandoff: `มุมเปิดใกล้กับมุมปิดของ ${previous.sceneCode} (${DRAMA_CAMERA_LABELS[previous.angle]})` } }),
+      });
     }
     if (!last || (next?.angle && !distinctDramaAngles(last, next.angle))) {
-      ctx.addIssue({ code: "custom", path: ["shots", alignedShots.length - 1, "cameraAngle"], message:
-        `Choose a closing angle for the story beat, distinct from the next actual opening angle (${next?.angle ?? "none"}).` });
+      ctx.addIssue({ code: "custom", path: ["shots", alignedShots.length - 1, "cameraAngle"],
+        message: closingAngles ? `Use one allowed closing angle before ${next?.sceneCode}: ${closingAngles.join(", ")}.` : "Give the closing shot a physical camera angle.",
+        ...(last && next?.angle && { params: { cameraHandoff: `มุมปิดใกล้กับมุมเปิดของ ${next.sceneCode} (${DRAMA_CAMERA_LABELS[next.angle]})` } }),
+      });
     }
     alignedShots.forEach((shot, index) => {
       const visible = new Set(shot.characterNames.map(toCharacterName));
@@ -829,6 +846,43 @@ Approved caller-side location names: ${JSON.stringify([...callerLocationsByName.
       }))), ctx);
     }
   });
+  const validatedSchema = schema.superRefine(({ shots }, ctx) => {
+    if (requestedShotCount && shots.length !== requestedShotCount) {
+      ctx.addIssue({ code: "custom", path: ["shots"], message: `Return exactly ${requestedShotCount} requested numbered shots in order.` });
+    }
+    if (revision && shots.some((shot, index) => shot.order !== index + 1)) {
+      ctx.addIssue({ code: "custom", path: ["shots"], message: "Number the complete shot list consecutively starting at 1." });
+    }
+    for (const { order, lineTh, speaker } of pinnedDialogue) {
+      const index = shots.findIndex(shot => shot.order === order);
+      if (index < 0 || !shots[index].dialogue.some(line => (!speaker || toCharacterName(line.speakerName) === speaker) &&
+          replaceChar(line.lineTh).trim().normalize("NFC") === lineTh.normalize("NFC"))) {
+        ctx.addIssue({ code: "custom", path: index < 0 ? ["shots"] : ["shots", index, "dialogue"], message:
+          `Put the exact user-supplied spoken line in shot ${order}${speaker ? ` with speaker ${toPromptNames(speaker)}` : ""}: ${toPromptNames(lineTh)}` });
+      }
+    }
+  });
+  const generationSchema = shortDrama && !revision && (openingAngles || closingAngles)
+    ? z.unknown().transform((candidate, ctx) => {
+      const original = validatedSchema.safeParse(candidate);
+      if (original.success) return original.data;
+      if (original.error.issues.every(issue => issue.code === "custom" && issue.params?.cameraHandoff)) {
+        const draft = SceneRevisionResult.safeParse(candidate);
+        if (draft.success) {
+          const targets = new Set(original.error.issues.map(issue => issue.path[1]));
+          const shots = draft.data.shots.map((shot, index, all) => {
+            if (!targets.has(index)) return shot;
+            const allowed = all.length === 1 ? singleShotAngles ?? openingAngles ?? closingAngles
+              : index === 0 ? openingAngles : closingAngles;
+            return allowed ? adjustBoundaryCamera(shot, allowed) : shot;
+          });
+          const repaired = validatedSchema.safeParse({ ...draft.data, shots });
+          if (repaired.success) return repaired.data;
+        }
+      }
+      original.error.issues.forEach(issue => ctx.addIssue(issue));
+      return z.NEVER;
+    }) : validatedSchema;
   const request = {
     system: [
       ...(shortDrama ? [loadPrompt("s3-short-drama.txt"), loadPrompt("s3-acting.txt")] : [loadPrompt("s3-shots.txt"), loadPrompt("s3-drama-editing.txt")]),
@@ -841,6 +895,7 @@ Approved caller-side location names: ${JSON.stringify([...callerLocationsByName.
       durationSec: sceneDurationSec, aspectRatio,
       previousCut: continuing ? openingHandoff : handoffText(previous),
       nextCut: handoffText(next),
+      ...(shortDrama && { openingAngles, closingAngles }),
       cast: approvedCast.map(character => toPromptNames(character.name)),
       ...(revision && { revision: {
         feedback: toPromptNames(revision.feedback), referenceLabels: revision.references?.labels,
@@ -850,22 +905,7 @@ Approved caller-side location names: ${JSON.stringify([...callerLocationsByName.
       } }),
     }),
     user: userPrompt,
-    schema: schema.superRefine(({ shots }, ctx) => {
-      if (requestedShotCount && shots.length !== requestedShotCount) {
-        ctx.addIssue({ code: "custom", path: ["shots"], message: `Return exactly ${requestedShotCount} requested numbered shots in order.` });
-      }
-      if (revision && shots.some((shot, index) => shot.order !== index + 1)) {
-        ctx.addIssue({ code: "custom", path: ["shots"], message: "Number the complete shot list consecutively starting at 1." });
-      }
-      for (const { order, lineTh, speaker } of pinnedDialogue) {
-        const index = shots.findIndex(shot => shot.order === order);
-        if (index < 0 || !shots[index].dialogue.some(line => (!speaker || toCharacterName(line.speakerName) === speaker) &&
-            replaceChar(line.lineTh).trim().normalize("NFC") === lineTh.normalize("NFC"))) {
-          ctx.addIssue({ code: "custom", path: index < 0 ? ["shots"] : ["shots", index, "dialogue"], message:
-            `Put the exact user-supplied spoken line in shot ${order}${speaker ? ` with speaker ${toPromptNames(speaker)}` : ""}: ${toPromptNames(lineTh)}` });
-        }
-      }
-    }),
+    schema: generationSchema,
     temperature: 0.3,
     maxTokens: 16000,
     ...(revision?.references && { image: { mimeType: "image/jpeg" as const, data: revision.references.jpeg } }),

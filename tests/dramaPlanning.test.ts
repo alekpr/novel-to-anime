@@ -287,6 +287,38 @@ describe("short-drama planning", () => {
     expect(db.saveShot.mock.calls.map(call => call[1].$set.dialogue[0].lineTh)).toEqual([question, reply]);
     expect(db.saveShot.mock.calls.map(call => call[1].$set.direction.endBlocking)).toEqual([direction.endBlocking, direction.endBlocking]);
   });
+  it("repairs a lone opening camera conflict locally while preserving the other shot and its directions", async () => {
+    db.neighborScene.mockImplementation(({ order }) => ({ sort: () => ({ select: () => ({
+      lean: async () => "$lt" in order ? { _id: "previous", sceneCode: "EP10-S01" }
+        : { _id: "next", sceneCode: "EP10-S03" },
+    }) }) }));
+    db.boundaryShot.mockImplementation(({ sceneId }) => ({ sort: () => ({ select: () => ({
+      lean: async () => ({ cameraAngle: sceneId === "previous" ? "three-quarter" : "high-angle" }),
+    }) }) }));
+    const opening = { ...spokenShot(1, 4.6, "พ่อ", question), camera: "จากด้านข้างฝั่งประตู ระดับสายตา" };
+    const closing = spokenShot(2, 5.4, "นนท์", reply);
+    const draft = { shots: [opening, closing] };
+    db.llm.mockImplementation(async ({ schema, user }) => {
+      expect(user).toContain("Allowed opening cameraAngle after EP10-S01: rear, high-angle, low-angle, overhead.");
+      expect(user).toContain("For a single-shot clip, its cameraAngle must satisfy both cuts: rear, low-angle.");
+      const result = schema.parse(draft);
+      expect(result.shots[0]).toMatchObject({
+        cameraAngle: "high-angle", cameraSetup: { ...opening.cameraSetup, height: "high-angle" },
+        camera: expect.stringContaining("จากด้านข้างฝั่งประตู"), durationSec: 4.6,
+        dialogue: opening.dialogue, direction: opening.direction,
+      });
+      expect(result.shots[1]).toMatchObject(closing);
+      const missingDialogue = { shots: [{ ...opening, dialogue: [] }, closing] };
+      expect(schema.safeParse(missingDialogue).error?.issues).toContainEqual(expect.objectContaining({
+        path: ["shots", 0, "cameraAngle"], params: {
+          cameraHandoff: "มุมเปิดใกล้กับมุมปิดของ EP10-S01 (เฉียงสามส่วนสี่)",
+        },
+      }));
+      return { data: result, tokens: { in: 400, out: 100 } };
+    });
+    await buildShotsForScene({ ...scene, sceneCode: "EP10-S02", order: 2 }, episode, characters);
+    expect(db.llm).toHaveBeenCalledTimes(1);
+  });
   it("repairs an inconsistent camera and missing depth of field on a visual reference revision", async () => {
     const first = {
       ...spokenShot(1, 4.6, "พ่อ", question),

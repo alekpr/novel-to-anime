@@ -1,5 +1,6 @@
 export type SubtitleScene = {
   sceneCode: string;
+  estDurationSec?: number;
   clips?: readonly { clipCode: string; durationSec?: number; videoPrompt?: string; stale?: boolean }[];
 };
 
@@ -19,6 +20,7 @@ function srtTime(ms: number) {
 }
 
 function clipSubtitles(prompt: string, durationMs: number, clipCode: string) {
+  if (!/<\/?d\b/i.test(prompt)) return [];
   const invalidTiming = `อ่านเวลาบทพูดในพรอมป์ของ ${clipCode} ไม่ได้ กรุณาตรวจพรอมป์ในขั้น 6`;
   const shots: { start?: number; end?: number; lines: string[] }[] = [];
   // Read dialogue and shot headings together so a line of speech cannot be mistaken for a cut.
@@ -54,30 +56,54 @@ function clipSubtitles(prompt: string, durationMs: number, clipCode: string) {
 
 export function buildEpisodeSubtitles(scenes: readonly SubtitleScene[]) {
   if (!scenes.length) throw new SubtitleExportError("ตอนนี้ยังไม่มีซีนสำหรับส่งออกซับไตเติล");
-  const missing = scenes.filter(scene => !scene.clips?.length ||
-    scene.clips.some(clip => clip.stale || !clip.videoPrompt?.trim()));
-  if (missing.length) {
-    throw new SubtitleExportError(`กรุณาสร้าง Video Prompt ล่าสุดในขั้น 6 สำหรับซีน ${missing.map(scene => scene.sceneCode).join(", ")} ก่อนส่งออกทั้งตอน`);
-  }
 
+  function durationMs(seconds?: number) {
+    const ms = Math.round((seconds ?? 0) * 1000);
+    return Number.isSafeInteger(ms) && ms > 0 ? ms : undefined;
+  }
   let offsetMs = 0;
   const blocks: string[] = [];
+  const skippedSceneCodes: string[] = [];
+  let firstInvalidClip: SubtitleExportError | undefined;
   for (const scene of scenes) {
-    for (const clip of scene.clips ?? []) {
-      const durationMs = Math.round((clip.durationSec ?? 0) * 1000);
-      if (!Number.isSafeInteger(durationMs) || durationMs <= 0) {
-        throw new SubtitleExportError(`คลิป ${clip.clipCode} ไม่มีความยาวที่ใช้ได้ กรุณาตรวจพรอมป์ในขั้น 6`);
+    const clips = scene.clips ?? [];
+    const plannedMs = durationMs(scene.estDurationSec);
+    const durations = clips.map(clip => durationMs(clip.durationSec));
+    const knownMs = durations.reduce<number>((total, ms) => total + (ms ?? 0), 0);
+    const unknownCount = durations.filter(ms => ms === undefined).length;
+    const inferredGapMs = unknownCount === 1 && plannedMs !== undefined && plannedMs > knownMs ? plannedMs - knownMs : undefined;
+    let clipOffsetMs: number | undefined = 0;
+    let usable = false;
+    let skipped = !clips.length;
+
+    for (const [index, clip] of clips.entries()) {
+      const length = durations[index];
+      if (!clip.stale && clip.videoPrompt?.trim() && length !== undefined && clipOffsetMs !== undefined) {
+        const start = offsetMs + clipOffsetMs;
+        try {
+          for (const cue of clipSubtitles(clip.videoPrompt, length, clip.clipCode)) {
+            blocks.push([
+              String(blocks.length + 1),
+              `${srtTime(start + cue.start)} --> ${srtTime(start + cue.end)}`,
+              ...cue.lines,
+            ].join("\r\n"));
+          }
+          usable = true;
+        } catch (error) {
+          if (!(error instanceof SubtitleExportError)) throw error;
+          firstInvalidClip ??= error;
+          skipped = true;
+        }
+      } else {
+        skipped = true;
       }
-      for (const cue of clipSubtitles(clip.videoPrompt!, durationMs, clip.clipCode)) {
-        blocks.push([
-          String(blocks.length + 1),
-          `${srtTime(offsetMs + cue.start)} --> ${srtTime(offsetMs + cue.end)}`,
-          ...cue.lines,
-        ].join("\r\n"));
-      }
-      offsetMs += durationMs;
+      const gap = length ?? inferredGapMs;
+      clipOffsetMs = clipOffsetMs === undefined || gap === undefined ? undefined : clipOffsetMs + gap;
     }
+    if (skipped) skippedSceneCodes.push(scene.sceneCode);
+    // Keep time for unfinished scenes so later cues still line up with the planned episode.
+    offsetMs += !usable ? plannedMs ?? knownMs : skipped ? Math.max(plannedMs ?? 0, knownMs) : knownMs;
   }
-  if (!blocks.length) throw new SubtitleExportError("Video Prompt ตอนนี้ไม่มีบทพูดให้ส่งออก");
-  return { text: blocks.join("\r\n\r\n") + "\r\n", cueCount: blocks.length };
+  if (!blocks.length) throw firstInvalidClip ?? new SubtitleExportError("ยังไม่มีบทพูดจาก Video Prompt ที่พร้อมส่งออก");
+  return { text: blocks.join("\r\n\r\n") + "\r\n", cueCount: blocks.length, skippedSceneCodes };
 }

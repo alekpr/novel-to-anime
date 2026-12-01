@@ -35,11 +35,46 @@ describe("episode subtitle export", () => {
     ].join("\r\n"));
   });
 
-  it("identifies scenes that need current prompts instead of exporting a partial episode", () => {
-    expect(() => buildEpisodeSubtitles([
-      { sceneCode: "EP02-S01", clips: [{ clipCode: "EP02-S01-C01", durationSec: 4, videoPrompt: "Old prompt", stale: true }] },
-      { sceneCode: "EP02-S02", clips: [] },
-    ])).toThrow("EP02-S01, EP02-S02");
+  it("skips scenes without current prompts while keeping their planned time", () => {
+    const result = buildEpisodeSubtitles([
+      { sceneCode: "EP02-S01", estDurationSec: 6, clips: [] },
+      { sceneCode: "EP02-S02", estDurationSec: 4, clips: [
+        { clipCode: "EP02-S02-C01", durationSec: 5, videoPrompt: "[Shot 1] <d>บทเก่า</d>", stale: true },
+      ] },
+      { sceneCode: "EP02-S03", clips: [{ clipCode: "EP02-S03-C01", durationSec: 5, videoPrompt: "[Shot 1] <d>[Thai] บทล่าสุด</d>" }] },
+    ]);
+    expect(result).toEqual({
+      cueCount: 1, skippedSceneCodes: ["EP02-S01", "EP02-S02"],
+      text: "1\r\n00:00:10,000 --> 00:00:15,000\r\nบทล่าสุด\r\n",
+    });
+  });
+
+  it("exports ready clips even if an earlier clip in the same scene lacks a prompt", () => {
+    const result = buildEpisodeSubtitles([{ sceneCode: "EP02-S01", estDurationSec: 10, clips: [
+      { clipCode: "EP02-S01-C01" },
+      { clipCode: "EP02-S01-C02", durationSec: 4, videoPrompt: "[Shot 1] <d>บทที่พร้อม</d>" },
+    ] }]);
+    expect(result).toMatchObject({
+      cueCount: 1, skippedSceneCodes: ["EP02-S01"], text: expect.stringContaining("00:00:06,000 --> 00:00:10,000"),
+    });
+  });
+
+  it("skips invalid timing if another scene can be exported", () => {
+    const result = buildEpisodeSubtitles([
+      { sceneCode: "EP02-S01", clips: [
+        { clipCode: "EP02-S01-C01", durationSec: 4, videoPrompt: "[Shot 1] <d>บทแรก</d>\n[Shot 2] ขาดเวลา" },
+      ] },
+      { sceneCode: "EP02-S02", clips: [
+        { clipCode: "EP02-S02-C01", durationSec: 5, videoPrompt: "[Shot 1] <d>บทถัดไป</d>" },
+      ] },
+    ]);
+    expect(result).toMatchObject({
+      cueCount: 1, skippedSceneCodes: ["EP02-S01"], text: expect.stringContaining("00:00:04,000 --> 00:00:09,000"),
+    });
+  });
+
+  it("does not create an empty subtitle file when all prompts are missing", () => {
+    expect(() => buildEpisodeSubtitles([{ sceneCode: "EP02-S01", estDurationSec: 6 }])).toThrow("ยังไม่มีบทพูด");
   });
 
   it("identifies the clip when a spoken shot has no usable end time", () => {

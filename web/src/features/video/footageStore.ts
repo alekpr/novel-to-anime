@@ -83,10 +83,13 @@ export function saveEpisodeSubtitles(projectId: string, episodeId: string, episo
       const details = await response.json().catch(() => null)
       throw new Error(details?.error || 'เตรียมซับไตเติลไม่สำเร็จ กรุณาลองอีกครั้ง')
     }
-    const { filename, text, cueCount }: { filename: string; text: string; cueCount: number } = await response.json()
+    const { filename, text, cueCount, skippedSceneCodes }: {
+      filename: string; text: string; cueCount: number; skippedSceneCodes?: string[]
+    } = await response.json()
     const handle = await directory.getFileHandle(filename, { create: true })
     await new Blob([text], { type: 'application/x-subrip;charset=utf-8' }).stream()
       .pipeTo(await handle.createWritable())
-    return { path: `${workspace.folder.name}/Footages/${directory.name}/${handle.name}`, cueCount, workspaceId: workspace.workspaceId }
+    return { path: `${workspace.folder.name}/Footages/${directory.name}/${handle.name}`, cueCount,
+      skippedSceneCodes: skippedSceneCodes ?? [], workspaceId: workspace.workspaceId }
   })
 }

@@ -75,13 +75,13 @@ it('saves a new video and subtitle under the same episode folder and preserves a
   episode.files.set('EP02-S01.mp4', new Blob(['existing']));
   fetchMock
     .mockResolvedValueOnce(new Response('new video', { headers: { 'Content-Type': 'video/mp4' } }))
-    .mockResolvedValueOnce(Response.json({ filename: 'EP02-subtitles.srt', text: 'subtitle', cueCount: 1 }));
+    .mockResolvedValueOnce(Response.json({ filename: 'EP02-subtitles.srt', text: 'subtitle', cueCount: 1, skippedSceneCodes: ['EP02-S03'] }));
 
   const video = await saveFootage('project', 2, 'EP02-S01', 'EP02-S01-C01', 'other-job', 1);
   expect(video.name).toBe('EP02-S01-02.mp4');
   expect(await episode.files.get('EP02-S01.mp4')?.text()).toBe('existing');
   expect(await saveEpisodeSubtitles('project', 'episode-id', 2)).toEqual({
-    path: 'Project/Footages/EP02/EP02-subtitles.srt', cueCount: 1, workspaceId: 'local',
+    path: 'Project/Footages/EP02/EP02-subtitles.srt', cueCount: 1, skippedSceneCodes: ['EP02-S03'], workspaceId: 'local',
   });
   expect(await episode.files.get('EP02-subtitles.srt')?.text()).toBe('subtitle');
   expect(root.files.size).toBe(0);

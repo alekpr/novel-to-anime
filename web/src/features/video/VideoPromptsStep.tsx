@@ -903,7 +903,7 @@ export function VideoPromptsStep({ episodeId, episodeNumber, projectId, resource
             disabled={!resources.folderName || resources.isLoading || !!resources.busy || isLoading ||
               !scenes.length || updatingRef || revisingPrompt || approvingScenes.length > 0 || subtitles.isPending}
             className="rounded-lg border border-blue-600 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-40">
-            {subtitles.isPending ? 'กำลังส่งออกซับไตเติล…' : 'Export Subtitle'}
+            {subtitles.isPending ? 'กำลังส่งออกซับไตเติล…' : 'Export Subtitle (.srt)'}
           </button>
         </div>
       </div>
@@ -915,9 +915,12 @@ export function VideoPromptsStep({ episodeId, episodeNumber, projectId, resource
         </p>
       )}
       {visible && savedSubtitles && (
-        <p role="status" className="break-words rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800">
-          บันทึกแล้ว · {savedSubtitles.cueCount} ช่วงซับไตเติล · <span className="font-medium">{savedSubtitles.path}</span>
-        </p>
+        <div role="status" className="space-y-1 break-words rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800">
+          <p>บันทึกแล้ว · {savedSubtitles.cueCount} ช่วงซับไตเติล · <span className="font-medium">{savedSubtitles.path}</span></p>
+          {savedSubtitles.skippedSceneCodes.length > 0 && (
+            <p className="text-amber-800">ข้ามช่วงที่ยังส่งออกไม่ได้ในซีน {savedSubtitles.skippedSceneCodes.join(', ')}</p>
+          )}
+        </div>
       )}
       {visible && subtitles.isError && <p role="alert" className="text-sm text-red-700">{subtitles.error.message}</p>}
       {settings.isError && (

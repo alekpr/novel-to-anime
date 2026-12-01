@@ -34,7 +34,7 @@ export async function promptRoutes(app: FastifyInstance) {
     if (!episode) return reply.code(404).send({ error: "ไม่พบตอนนี้" });
 
     const scenes = await Scene.find({ episodeId: id }).sort({ order: 1, _id: 1 })
-      .select("sceneCode clips.clipCode clips.durationSec clips.stale clips.videoPrompt").lean<SubtitleScene[]>();
+      .select("sceneCode estDurationSec clips.clipCode clips.durationSec clips.stale clips.videoPrompt").lean<SubtitleScene[]>();
     try {
       return {
         filename: `EP${String(episode.number).padStart(2, "0")}-subtitles.srt`,
