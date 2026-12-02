@@ -74,9 +74,9 @@ export async function buildSendFormData(
   for (const slot of slots) {
     const ref = slot.key ? current.references[slot.key] : undefined
     if (ref?.status !== 'ready' || !supportedReferenceImage(ref.file.name, ref.file.size)) {
-      throw new Error(`ตรวจไฟล์ Picture ${slot.index} · ${slot.name} ในขั้น 5 ก่อนส่ง`)
+      throw new Error(`ตรวจไฟล์ Picture ${slot.index} · ${slot.name} ใน Bible & Ref ก่อนส่ง`)
     }
-    if (!ref.refUpdated) throw new Error(`กดอัปเดต Ref สำหรับ Picture ${slot.index} · ${slot.name} ในขั้น 5 ก่อนส่ง`)
+    if (!ref.refUpdated) throw new Error(`กดอัปเดต Ref สำหรับ Picture ${slot.index} · ${slot.name} ใน Bible & Ref ก่อนส่ง`)
     body.append(`picture-${slot.index}`, ref.file)
   }
   for (const audio of audios) {

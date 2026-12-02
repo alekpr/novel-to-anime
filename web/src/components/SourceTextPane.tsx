@@ -12,18 +12,24 @@ export function SourceTextPane({ episodeId, highlightRange }: Props) {
     queryKey: ['episode', episodeId],
     queryFn: () => episodesApi.get(episodeId),
   })
+  const scrollPane = useRef<HTMLDivElement>(null)
   const highlightRef = useRef<HTMLDivElement>(null)
+  const fromParagraph = highlightRange?.fromParagraph
+  const toParagraph = highlightRange?.toParagraph
 
   useEffect(() => {
-    if (highlightRange && highlightRef.current) {
-      highlightRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    }
-  }, [highlightRange])
+    const pane = scrollPane.current
+    const target = highlightRef.current
+    if (!pane || !target) return
+    const bounds = target.getBoundingClientRect()
+    const top = pane.scrollTop + bounds.top - pane.getBoundingClientRect().top - (pane.clientHeight - bounds.height) / 2
+    pane.scrollTo({ top, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+  }, [episode?._id, fromParagraph, toParagraph])
 
   if (!episode) return <div className="p-4 text-gray-400 text-sm">กำลังโหลด…</div>
 
   return (
-    <div className="h-full overflow-y-auto p-4 space-y-2 text-sm leading-relaxed">
+    <div ref={scrollPane} className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-y-contain p-4 text-sm leading-relaxed">
       <div className="text-xs font-medium text-gray-400 uppercase tracking-wide mb-3">
         ต้นฉบับ EP{episode.number}
       </div>

@@ -109,7 +109,7 @@ export async function runOptimizeScene(
   if (!scene) throw new Error(`Scene ${sceneId} not found`);
 
   const clips = (scene.clips as any[]) ?? [];
-  if (clips.length === 0) throw new Error("No clips found — run Step 6 first");
+  if (clips.length === 0) throw new Error("No clips found — run Data Prompt first");
   if (clips.some(clip => exceedsPromptImageLimit(clip.videoPrompt ?? "", clip.referenceSlots?.length))) throw new PromptImageLimitError();
 
   // ดึง characters เพื่อรู้ว่ามี reference images ไหน

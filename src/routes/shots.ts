@@ -16,6 +16,7 @@ import { CAMERA_MOVEMENTS, type DramaCameraAngle } from "../utils/dramaCamera.js
 import { ProjectActivityError, withProjectActivity } from "../services/projectLifecycle.service.js";
 import { Character } from "../models/Character.js";
 import { Episode } from "../models/Episode.js";
+import { Job } from "../models/Job.js";
 import { Scene } from "../models/Scene.js";
 import { Shot } from "../models/Shot.js";
 import { queues } from "../queues/jobRunner.js";
@@ -23,6 +24,8 @@ import { queues } from "../queues/jobRunner.js";
 import { DRAMA_MAX_CLIP_SECONDS, DRAMA_REPLAN_MESSAGE, actionOutsideDialogueSeconds, alignDramaShotTiming, fitsDramaScene, hasInvalidDramaScenes, minimumDramaShotDuration, needsDramaVideoPromptRefresh, plannedActionOnlySeconds, shotTimeline } from "../utils/shortDrama.js";
 import { countDramaDialogue, dramaSpeechSeconds, hasSpecificActingCue, isSpokenLine, scriptedDramaDialogue } from "../utils/dramaDialogue.js";
 import type { OffscreenAudioSource } from "../utils/dramaDialogue.js";
+import { wardrobeFromReferenceEdits, wardrobeReferenceCharacterId } from "../utils/sceneWardrobe.js";
+import { MAX_REFERENCE_IMAGES } from "../utils/videoClipInputs.js";
 
 async function invalidateShotApproval(sceneId: unknown) {
   await Scene.findByIdAndUpdate(sceneId, { shotsApproved: false, "clips.$[].stale": true });
@@ -38,6 +41,11 @@ type DialogueScene = ApprovalScene & {
   sourceRange?: { fromParagraph?: number; toParagraph?: number };
   dramaBeat?: NonNullable<ApprovalScene["dramaBeat"]> & { dialogueFromShots?: boolean };
 };
+
+const ShotReferencesInput = z.object({
+  referenceKeys: z.array(z.string().min(1).max(1000)).max(MAX_REFERENCE_IMAGES),
+  editedOutfitIds: z.array(z.string().regex(/^[a-f\d]{24}$/i)).max(100).default([]),
+});
 type ClipDialogueShot = Omit<TimingShot, "dialogue"> & {
   action?: string; emotion?: string; direction?: DialogueTarget["direction"]; dialogue: StoredDialogueLine[];
 };
@@ -185,6 +193,45 @@ export async function shotRoutes(app: FastifyInstance) {
             : "AI ส่งรายละเอียดกลับมาในรูปแบบที่อ่านไม่ได้ ช่องแก้ไขยังคงใช้ข้อมูลเดิม",
         });
       }
+      throw error;
+    }
+  });
+
+  app.patch("/scenes/:id/shot-references", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const input = ShotReferencesInput.safeParse(req.body);
+    if (!input.success) return reply.code(400).send({ error: "ตรวจรายการภาพอ้างอิงอีกครั้ง" });
+    const scene = await Scene.findById(id).lean<ApprovalScene>();
+    if (!scene) return reply.code(404).send({ error: "ไม่พบซีน" });
+    try {
+      return await withProjectActivity(String(scene.projectId), () => withDramaShotWork(String(scene.episodeId), async () => {
+        if (await Job.exists({ episodeId: scene.episodeId, stage: "S2", status: { $in: ["queued", "running"] } })) {
+          return reply.code(409).send({ error: "กำลังแบ่งคลิปใหม่ กรุณารอให้เสร็จก่อนบันทึก Ref" });
+        }
+        const slots = await resolveSceneShotReferences(scene.projectId, input.data.referenceKeys);
+        if (!slots) return reply.code(400).send({ error: "มีภาพอ้างอิงที่ใช้ไม่ได้ กรุณาเลือกภาพใหม่" });
+        const keys = slots.flatMap(slot => slot.resourceKey ? [slot.resourceKey] : []);
+        const edited = new Set(input.data.editedOutfitIds);
+        const candidates = new Set([...keys, ...(scene.shotReferenceKeys ?? [])].map(wardrobeReferenceCharacterId));
+        const outfitIds = [...edited].filter(characterId => candidates.has(characterId) ||
+          scene.characterIds.some(id => String(id) === characterId));
+        const wardrobeCharacters = scene.dramaBeat && outfitIds.length ? await Character.find({
+          projectId: scene.projectId, _id: { $in: outfitIds }, status: "approved",
+        }).select("outfits.name outfits.usesBaseReference singleImageReference").lean<{
+          _id: Types.ObjectId; singleImageReference?: boolean; outfits?: { name?: string; usesBaseReference?: boolean }[];
+        }[]>() : [];
+        const wardrobe = scene.dramaBeat && wardrobeCharacters.length
+          ? wardrobeFromReferenceEdits(wardrobeCharacters, scene.dramaBeat.wardrobe ?? [], keys, edited) : undefined;
+        const saved = await Scene.updateOne({ _id: id, updatedAt: scene.updatedAt }, { $set: {
+          shotReferenceKeys: keys,
+          ...(wardrobe && { "dramaBeat.wardrobe": wardrobe }),
+          ...(scene.clips?.length && { "clips.$[].stale": true }),
+        } });
+        if (!saved.matchedCount) return reply.code(409).send({ error: "ซีนเพิ่งเปลี่ยน กรุณาโหลดข้อมูลก่อนบันทึก Ref" });
+        return { referenceKeys: keys };
+      }));
+    } catch (error) {
+      if (error instanceof ProjectActivityError || error instanceof ShotGenerationError) return reply.code(error.statusCode).send({ error: error.message });
       throw error;
     }
   });
@@ -375,14 +422,14 @@ export async function shotRoutes(app: FastifyInstance) {
           camera?: string; cameraAngle?: DramaCameraAngle }>>();
       if (!shots.length) return reply.code(409).send({ error: "สร้างช็อตของฉากนี้ก่อน" });
       if (scene.dramaBeat && !fitsDramaScene(shots, scene.estDurationSec)) {
-        return reply.code(409).send({ error: `เวลาช็อตรวม ${shotTimeline(shots).at(-1)?.end} วินาที ต้องตรงกับเวลาคลิป ${scene.estDurationSec} วินาทีจากขั้น 3` });
+        return reply.code(409).send({ error: `เวลาช็อตรวม ${shotTimeline(shots).at(-1)?.end} วินาที ต้องตรงกับเวลาคลิป ${scene.estDurationSec} วินาทีจากขั้น Clips` });
       }
       const clipDuration = scene.estDurationSec;
       const speechSec = dramaSpeechSeconds(shots.flatMap(shot => shot.dialogue ?? []));
       const longShot = scene.dramaBeat && shots.find(shot => minimumDramaShotDuration([shot]) > shot.durationSec);
       if (scene.dramaBeat && scene.estDurationSec !== undefined &&
           speechSec + plannedActionOnlySeconds(scene.dramaBeat.actionOnlyBeats) > scene.estDurationSec + 1e-8) {
-        return reply.code(409).send({ error: "เวลาพูดรวมกับการกระทำที่ต้องเกิดนอกบทพูดเกินเวลาคลิปจากขั้น 3" });
+        return reply.code(409).send({ error: "เวลาพูดรวมกับการกระทำที่ต้องเกิดนอกบทพูดเกินเวลาคลิปจากขั้น Clips" });
       }
       if (scene.dramaBeat?.dialoguePurpose?.trim() && !scene.generatedDialogueRemoved && !countDramaDialogue(shots)) {
         return reply.code(409).send({ error: "ซีนนี้วางไว้ให้มีบทพูด กรุณาสร้างบทพูดพร้อมผู้พูดก่อนอนุมัติ" });

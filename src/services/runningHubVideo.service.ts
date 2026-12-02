@@ -38,7 +38,7 @@ async function getClip(sceneId: string, clipCode: string) {
   const scene = await Scene.findById(sceneId).select("episodeId projectId dramaBeat shotsApproved clips").lean<VideoScene>();
   const clip = scene?.clips.find(clip => clip.clipCode === clipCode);
   if (!scene || !clip) throw new RunningHubError(404, "ไม่พบคลิป");
-  if (clip.stale || !clip.videoPrompt?.trim()) throw new RunningHubError(409, "กรุณาสร้างพรอมป์ล่าสุดในขั้น 6 ก่อน");
+  if (clip.stale || !clip.videoPrompt?.trim()) throw new RunningHubError(409, "กรุณาสร้างพรอมป์ล่าสุดในขั้น Data Prompt ก่อน");
   const activeKey = `${sceneId.toLowerCase()}:${clipCode}`;
   const generationKey = digest(JSON.stringify([activeKey, clip.promptVersion, clip.videoPrompt, clip.durationSec, clip.referenceSlots]));
   return { scene, clip, activeKey, generationKey };
@@ -77,7 +77,7 @@ export async function submitRunningHubVideo(sceneId: string, clipCode: string, f
       : clip.videoPrompt;
     const isOptimized = promptText !== clip.videoPrompt;
     if (!usesLatinVideoPrompt(promptText)) {
-      throw new RunningHubError(422, "พรอมป์นี้ยังมีข้อความนอกบทพูดที่เป็นภาษาอื่น กรุณาสร้างพรอมป์ใหม่ในขั้น 6");
+      throw new RunningHubError(422, "พรอมป์นี้ยังมีข้อความนอกบทพูดที่เป็นภาษาอื่น กรุณาสร้างพรอมป์ใหม่ในขั้น Data Prompt");
     }
     if (!Number.isFinite(clip.durationSec) || clip.durationSec <= 0 ||
         (scene.dramaBeat && (!scene.shotsApproved || !isDramaClipDuration(clip.durationSec)))) {

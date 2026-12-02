@@ -50,7 +50,7 @@ export async function runPromptGeneration(
   if (baseScene.dramaBeat) return runShortDramaPrompt(baseScene);
   const selectedReferences = await resolveSceneShotReferences(baseScene.projectId, baseScene.shotReferenceKeys);
   if (baseScene.shotReferenceKeys !== undefined && !selectedReferences) {
-    throw new Error("ภาพอ้างอิงที่เลือกในขั้น 4 เปลี่ยนแล้ว กรุณาตรวจรายการอีกครั้ง");
+    throw new Error("ภาพอ้างอิงที่เลือกในขั้น Shots เปลี่ยนแล้ว กรุณาตรวจรายการอีกครั้ง");
   }
 
   const scene = await Scene.findById(sceneId)

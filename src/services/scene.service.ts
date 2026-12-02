@@ -1,6 +1,7 @@
+import { warn } from "node:console";
 import type { Types } from "mongoose";
 import { z } from "zod";
-import { callStructured } from "../llm/client.js";
+import { callStructured, LLMOutputValidationError, type StructuredRepair } from "../llm/client.js";
 import { checkAiCancellation } from "../llm/aiWork.js";
 import { loadPrompt } from "../llm/prompts.js";
 import { LLMScene } from "../schemas/llm.js";
@@ -11,20 +12,40 @@ import { Scene } from "../models/Scene.js";
 import { Shot } from "../models/Shot.js";
 import { Job } from "../models/Job.js";
 import { Project } from "../models/Project.js";
-import { DRAMA_EP_SECONDS, DRAMA_MIN_CLIP_SECONDS, DRAMA_MAX_CLIP_SECONDS } from "../utils/shortDrama.js";
+import { DRAMA_EP_SECONDS, DRAMA_MIN_CLIP_SECONDS, DRAMA_MAX_CLIP_SECONDS, DRAMA_EP_DURATION_TOLERANCE_SECONDS } from "../utils/shortDrama.js";
 import { config } from "../config/index.js";
-import { dramaSpeechSeconds, hasScriptStoryContent, resolveScriptedSpeaker, scriptedDramaDialogue } from "../utils/dramaDialogue.js";
+import { dramaSpeechSeconds, hasScriptStoryContent, isSpokenLine, resolveScriptedSpeaker, scriptedDramaDialogue } from "../utils/dramaDialogue.js";
 import { allocateDramaSceneTime, dramaSceneTiming } from "../utils/dramaSceneTiming.js";
 import { hasExplicitTimeJump } from "./sceneCameraHandoff.js";
 
-const ClipTimingResult = z.object({
-  scenes: z.array(LLMScene.pick({
-    order: true, title: true, summary: true, locationName: true, locationId: true, timeOfDay: true,
-    characterNames: true, characterIds: true, fromParagraph: true, toParagraph: true,
-    estDurationSec: true, actionOnlyBeats: true,
-  })).min(1),
+const SourceClipTimingSchema = LLMScene.pick({
+  order: true, title: true, summary: true, locationName: true, locationId: true, timeOfDay: true,
+  characterNames: true, characterIds: true, fromParagraph: true, toParagraph: true,
+  estDurationSec: true, actionOnlyBeats: true,
 });
-type ClipTiming = z.infer<typeof ClipTimingResult>["scenes"][number];
+const AddedDialogueLineSchema = LLMScene.shape.addedDialogue.removeDefault().element;
+const ClipTimingSchema = SourceClipTimingSchema.extend({
+  addedDialogue: z.array(AddedDialogueLineSchema.extend({
+    audioSource: z.preprocess(value => {
+      if (value === null) return undefined;
+      if (typeof value !== "string") return value;
+      const label = value.trim().toLowerCase();
+      if (["ในสาย", "เสียงในสาย", "ทางโทรศัพท์", "เสียงทางโทรศัพท์", "ผ่านโทรศัพท์"].includes(label)) return "phone";
+      if (["นอกจอ", "เสียงนอกจอ", "นอกเฟรม", "เสียงนอกเฟรม"].includes(label)) return "offscreen";
+      return label || undefined;
+    }, AddedDialogueLineSchema.shape.audioSource),
+  })).default([]),
+  inserted: z.boolean().default(false),
+  adaptationNote: z.string().trim().max(300).optional(),
+});
+const AdaptedClipTimingResult = z.object({
+  scenes: z.array(ClipTimingSchema).min(1),
+});
+type ClipTiming = z.infer<typeof ClipTimingSchema>;
+const SourceClipTimingResult = z.object({ scenes: z.array(SourceClipTimingSchema).min(1) })
+  .transform(({ scenes }): { scenes: ClipTiming[] } => ({
+    scenes: scenes.map(clip => ({ ...clip, inserted: false, addedDialogue: [] })),
+  }));
 
 function replaceIndexes(text: string, charMap: Map<string, string>, locMap: Map<string, string>): string {
   return text.replace(/(?:CHAR|LOC)_\d+/g, token => charMap.get(token) ?? locMap.get(token) ?? token);
@@ -78,7 +99,6 @@ export async function planSceneBreakdown(
   const locationField = useGemini ? `"locationId": "LOC_1"` : `"locationName": "ชื่อสถานที่จาก Bible"`;
   const charField = useGemini ? `"characterIds": ["CHAR_1", "CHAR_2"]` : `"characterNames": ["ชื่อตัวละคร"]`;
   const charNote = useGemini ? "use CHAR_N/LOC_N IDs only" : "ใช้ชื่อจริงจาก Bible";
-  const allowedOverageSec = Math.min(3, Math.floor(targetEpDurationSec * 0.03));
   const scriptedDialogue = shortDrama ? scriptedDramaDialogue(Array.from(episode.paragraphs), characters).map(line => ({
     ...line, ...resolveScriptedSpeaker(line.speaker, characters),
   })) : [];
@@ -135,35 +155,65 @@ Assign every labelled dialogue paragraph once, in source order, with its complet
   const charMap = new Map(characters.map((c) => [c.name, c._id]));
   const paragraphIds = new Set(episode.paragraphs.map(p => p.idx));
   const actionSeconds = (clip: ClipTiming) => clip.actionOnlyBeats?.reduce((sum, beat) => sum + beat.seconds, 0) ?? 0;
-  const timeClip = (clip: ClipTiming) => dramaSceneTiming(
-    dramaSpeechSeconds(dialogueInRange(clip.fromParagraph, clip.toParagraph)), actionSeconds(clip),
-  );
-  const schema = shortDrama ? ClipTimingResult.superRefine(({ scenes }, ctx) => {
+  const clipDialogue = (clip: ClipTiming) => clip.inserted ? [] : dialogueInRange(clip.fromParagraph, clip.toParagraph);
+  const clipSpeech = (clip: ClipTiming) => dramaSpeechSeconds([
+    ...clipDialogue(clip), ...clip.addedDialogue.map(line => ({ lineTh: replaceIndexes(line.lineTh, charReverseMap, locReverseMap) })),
+  ]);
+  const timeClip = (clip: ClipTiming) => dramaSceneTiming(clipSpeech(clip), actionSeconds(clip));
+  const dialogueKey = (line: string) => line.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}]/gu, "");
+  const originalDialogue = new Set(scriptedDialogue.map(line => dialogueKey(line.lineTh)));
+  const minimumTarget = Math.max(DRAMA_MIN_CLIP_SECONDS, targetEpDurationSec - DRAMA_EP_DURATION_TOLERANCE_SECONDS);
+  const maximumTarget = targetEpDurationSec + DRAMA_EP_DURATION_TOLERANCE_SECONDS;
+  const schemaFor = (baselineDuration?: number) => (
+    baselineDuration === undefined ? SourceClipTimingResult : AdaptedClipTimingResult
+  ).superRefine(({ scenes }, ctx) => {
     const timings = scenes.map(timeClip);
-    const allocation = allocateDramaSceneTime(timings, targetEpDurationSec, allowedOverageSec);
+    const allocation = allocateDramaSceneTime(timings, targetEpDurationSec, DRAMA_EP_DURATION_TOLERANCE_SECONDS);
     const covered = new Set<number>();
+    const supplementalDialogue = new Set<string>();
+    let lastCovered: number | undefined;
     scenes.forEach((clip, index) => {
       const previous = scenes[index - 1];
       const locRef = clip.locationId || clip.locationName;
       const location = locReverseMap.get(locRef) ?? locRef;
       const cast = (clip.characterIds.length ? clip.characterIds : clip.characterNames).map(ref => charReverseMap.get(ref) ?? ref);
-      const sourceDialogue = dialogueInRange(clip.fromParagraph, clip.toParagraph);
-      const indexes = storyParagraphs.filter(idx => idx >= clip.fromParagraph && idx <= clip.toParagraph);
-      if (clip.order !== index + 1 || !paragraphIds.has(clip.fromParagraph) || !paragraphIds.has(clip.toParagraph) ||
-          !indexes.length || indexes.some(idx => covered.has(idx)) || (previous && clip.fromParagraph < previous.fromParagraph)) {
+      const sourceDialogue = clipDialogue(clip);
+      const indexes = clip.inserted ? [] : storyParagraphs.filter(idx => idx >= clip.fromParagraph && idx <= clip.toParagraph);
+      const insertionAnchor = lastCovered ?? storyParagraphs[0];
+      const validRange = clip.inserted
+        ? clip.fromParagraph === insertionAnchor && clip.toParagraph === insertionAnchor && lastCovered !== storyParagraphs.at(-1)
+        : indexes.length > 0 && (lastCovered === undefined || clip.fromParagraph > lastCovered) && !indexes.some(idx => covered.has(idx));
+      if (clip.order !== index + 1 || !paragraphIds.has(clip.fromParagraph) || !paragraphIds.has(clip.toParagraph) || !validRange) {
         ctx.addIssue({ code: "custom", path: ["scenes", index, "fromParagraph"], message:
-          "Assign each story paragraph once, in chronological order, using real paragraph indexes." });
+          "Assign every source paragraph once in chronological order. For an inserted clip use the preceding source beat's last story paragraph, or the first story paragraph if opening the episode, for both indexes. Keep the original ending." });
       }
       indexes.forEach(idx => covered.add(idx));
+      lastCovered = indexes.at(-1) ?? lastCovered;
       if ((location && !locMap.has(location)) || cast.some(name => !charMap.has(name)) ||
           sourceDialogue.some(line => charMap.has(line.speaker) && !cast.includes(line.speaker))) {
         ctx.addIssue({ code: "custom", path: ["scenes", index], message:
           "Use the location and characters named in the source and approved in the Bible. Include all scripted speakers." });
       }
+      if ((clip.inserted || clip.addedDialogue.length) && !clip.adaptationNote) {
+        ctx.addIssue({ code: "custom", path: ["scenes", index, "adaptationNote"], message:
+          "Explain what the new clip or dialogue changes in the story." });
+      }
+      clip.addedDialogue.forEach((line, lineIndex) => {
+        const key = dialogueKey(replaceIndexes(line.lineTh, charReverseMap, locReverseMap));
+        const speaker = charReverseMap.get(line.speakerName) ?? line.speakerName;
+        if (!cast.includes(speaker) || !charMap.has(speaker) || !storyParagraphIds.has(line.paragraph) ||
+            line.paragraph < clip.fromParagraph || line.paragraph > clip.toParagraph ||
+            (!clip.inserted && line.paragraph === storyParagraphs.at(-1) && line.position === "after") || (clip.inserted && line.position !== "after") ||
+            !isSpokenLine(line.lineTh) || !key || originalDialogue.has(key) || supplementalDialogue.has(key)) {
+          ctx.addIssue({ code: "custom", path: ["scenes", index, "addedDialogue", lineIndex], message:
+            "Write a new spoken line for an approved clip character, anchor it to a story paragraph in this clip, and preserve the original ending and lines." });
+        }
+        supplementalDialogue.add(key);
+      });
       if (clip.actionOnlyBeats?.some(beat => beat.paragraph < clip.fromParagraph || beat.paragraph > clip.toParagraph ||
           !storyParagraphIds.has(beat.paragraph)) || timings[index].occupiedSec === 0) {
         ctx.addIssue({ code: "custom", path: ["scenes", index, "actionOnlyBeats"], message:
-          "Estimate the necessary standalone action from the assigned source paragraphs. Each clip needs original speech or action." });
+          "Anchor each standalone action to a valid story paragraph in its clip. Each clip needs playable speech or action." });
       }
       if (timings[index].minimumSec > DRAMA_MAX_CLIP_SECONDS) {
         ctx.addIssue({ code: "custom", path: ["scenes", index, "toParagraph"], message:
@@ -172,7 +222,7 @@ Assign every labelled dialogue paragraph once, in source order, with its complet
       const reply = sourceDialogue[0];
       const priorLine = previous && dialogueInRange(previous.fromParagraph, previous.toParagraph).at(-1);
       const priorLocation = previous && (previous.locationId || previous.locationName);
-      if (reply && priorLine && location === (locReverseMap.get(priorLocation ?? "") ?? priorLocation) &&
+      if (baselineDuration === undefined && reply && priorLine && location === (locReverseMap.get(priorLocation ?? "") ?? priorLocation) &&
           clip.timeOfDay.trim().toLowerCase() === previous.timeOfDay.trim().toLowerCase() &&
           reply.idx === indexes[0] && !storyParagraphs.some(idx => idx > priorLine.idx && idx < reply.idx)) {
         const replyActionSec = clip.actionOnlyBeats?.filter(beat => beat.paragraph === reply.idx)
@@ -195,28 +245,106 @@ Assign every labelled dialogue paragraph once, in source order, with its complet
       `Include the scripted dialogue in paragraphs ${omittedDialogue.join(", ")}.` });
     if (omittedAction.length) ctx.addIssue({ code: "custom", path: ["scenes"], message:
       `Include the source action in paragraphs ${omittedAction.join(", ")}.` });
-    if (!allocation.durations && timings.every(timing => timing.minimumSec <= timing.maximumSec)) {
+    if (allocation.minimumSec > maximumTarget) {
       ctx.addIssue({ code: "custom", path: ["scenes"], message:
-        `The target is ${targetEpDurationSec}s and these beats need at least ${allocation.minimumSec}s. Try grouping consecutive source beats where they fit.` });
+        `The target is ${targetEpDurationSec}s and these beats need at least ${allocation.minimumSec}s. ${baselineDuration === undefined
+          ? "Try grouping consecutive source beats where they fit."
+          : "Trim or combine supplemental dialogue and actions while keeping the original story intact."}` });
+    }
+    if (baselineDuration !== undefined && allocation.durationSec !== undefined &&
+        Math.abs(targetEpDurationSec - allocation.durationSec) >= targetEpDurationSec - baselineDuration) {
+      ctx.addIssue({ code: "custom", path: ["scenes"], message:
+        `This plan reaches ${allocation.durationSec}s. Beat the original ${baselineDuration}s plan by adding meaningful spoken lines or visible actions closer to ${targetEpDurationSec}s.` });
     }
   }).transform(({ scenes }) => {
-    const { durations } = allocateDramaSceneTime(scenes.map(timeClip), targetEpDurationSec, allowedOverageSec);
+    const { durations } = allocateDramaSceneTime(scenes.map(timeClip), targetEpDurationSec, DRAMA_EP_DURATION_TOLERANCE_SECONDS);
     return { scenes: scenes.map((clip, index) => ({ ...clip, estDurationSec: durations![index] })) };
-  }) : ClipTimingResult;
+  });
+
+  function repairAdaptedTiming(candidate: unknown, issues: readonly z.ZodIssue[]): StructuredRepair | undefined {
+    if (!issues.every(issue => issue.code === "custom" && issue.path[0] === "scenes" &&
+        (issue.path.length === 1 || issue.path[2] === "toParagraph"))) return;
+    const parsed = AdaptedClipTimingResult.safeParse(candidate);
+    if (!parsed.success) return;
+
+    const { scenes } = parsed.data;
+    const timings = scenes.map(timeClip);
+    const { minimumSec, maximumSec } = allocateDramaSceneTime(timings, targetEpDurationSec, DRAMA_EP_DURATION_TOLERANCE_SECONDS);
+    const affectedOrders = issues.flatMap(issue => typeof issue.path[1] === "number" ? [scenes[issue.path[1]].order] : []);
+    return {
+      system: `Edit the supplemental content of the supplied Thai short-drama clip plan. Keep all source paragraphs, dialogue and story outcomes intact in order. Return JSON with a scenes array containing only changed, complete scene objects with their original order and paragraph indexes. Shorten or combine supplemental actions or lines that are causing the problem. Preserve natural speech and action pacing. Estimate new timings from the edited content.`,
+      user: `Keep the plan between ${minimumTarget}s and ${maximumTarget}s, aiming for ${targetEpDurationSec}s. Current computed minimum is ${minimumSec}s and maximum is ${maximumSec}s. Every clip must fit ${DRAMA_MAX_CLIP_SECONDS}s. ${affectedOrders.length ? `Fix these specific clips: ${affectedOrders.join(", ")}. Change elsewhere only if the episode still falls outside the time range.` : "Edit as few clips as possible to correct the total."}
+
+Validation feedback:
+${issues.map(issue => issue.message).join("\n")}
+
+Source script:
+${novelText}
+
+Candidate clips with computed speech, action and duration:
+${JSON.stringify(scenes.map((clip, index) => ({ ...clip, computed: { speechSec: clipSpeech(clip).toFixed(1), actionSec: actionSeconds(clip), ...timings[index] } })))}`,
+      maxTokens: 6500,
+      merge: response => {
+        const patch = AdaptedClipTimingResult.parse(response);
+        const byOrder = new Map(patch.scenes.map(clip => [clip.order, clip]));
+        if (byOrder.size !== patch.scenes.length || patch.scenes.some(clip => !scenes.some(original =>
+          original.order === clip.order && original.fromParagraph === clip.fromParagraph &&
+          original.toParagraph === clip.toParagraph && original.inserted === clip.inserted))) {
+          throw new Error("Timing repair must retain unique clip orders and the original paragraph anchors.");
+        }
+        return { scenes: scenes.map(clip => byOrder.get(clip.order) ?? clip) };
+      },
+    };
+  }
 
   const { data, tokens } = await callStructured({
     system: loadPrompt(shortDrama ? "s2-short-drama.txt" : "s2-scenes.txt"),
     user: userPrompt,
-    schema,
+    schema: shortDrama ? schemaFor() : SourceClipTimingResult,
     temperature: 0.1,
   });
-  return { data, tokens, episode, shortDrama, targetEpDurationSec, useGemini, charReverseMap, locReverseMap, locMap, charMap, scriptedDialogue };
+  const totalDuration = ({ scenes }: typeof data) => scenes.reduce((sum, clip) => sum + clip.estDurationSec, 0);
+  let plan = data;
+  let bestDuration = totalDuration(data);
+  let adapted = false;
+  for (let pass = 0; shortDrama && bestDuration < minimumTarget && pass < 2; pass++) {
+    if (jobId) await Job.findByIdAndUpdate(jobId, { progress: 0.45, statusMessage:
+      `แผนปัจจุบันได้ ${bestDuration} วินาที กำลังปรับบทและจังหวะคลิปให้ใกล้เป้าหมาย…` });
+    const system = loadPrompt("s2-adapt-duration.txt");
+    try {
+      const revised = await callStructured({
+        system,
+        user: `${userPrompt}\n\nThe episode target is ${targetEpDurationSec}s. The acceptable runtime is ${minimumTarget}–${maximumTarget}s.\n\n## Current plan (${bestDuration}s, ${targetEpDurationSec - bestDuration}s short)\n${JSON.stringify(plan.scenes)}\n\nReturn the full revised plan in the same format, with the additional fields defined above.`,
+        schema: schemaFor(bestDuration),
+        temperature: 0.3,
+        maxRetries: pass === 0 ? 2 : 1,
+        repair: repairAdaptedTiming,
+      });
+      plan = revised.data;
+      bestDuration = totalDuration(plan);
+      tokens.in += revised.tokens.in;
+      tokens.out += revised.tokens.out;
+      adapted = true;
+    } catch (error) {
+      checkAiCancellation();
+      if (error instanceof LLMOutputValidationError) {
+        tokens.in += error.tokens?.in ?? 0;
+        tokens.out += error.tokens?.out ?? 0;
+      }
+      warn(`[S2] Duration adaptation failed for episode ${episodeId} (${error instanceof Error ? error.name : "unknown error"})`);
+      break;
+    }
+  }
+  if (shortDrama && bestDuration < minimumTarget) {
+    if (jobId) await Job.findByIdAndUpdate(jobId, { "tokens.in": tokens.in, "tokens.out": tokens.out });
+    throw new Error(`แผนที่ประเมินได้ใกล้ที่สุด ${bestDuration} วินาที จากเป้าหมาย ${targetEpDurationSec} วินาที ต้องได้อย่างน้อย ${minimumTarget} วินาที จึงยังไม่ได้บันทึกแผนใหม่`);
+  }
+  return { data: plan, tokens, episode, shortDrama, targetEpDurationSec, useGemini, charReverseMap, locReverseMap, locMap, charMap, adapted, clipSpeech };
 }
 
 export async function runSceneBreakdown(projectId: string, episodeId: string, jobId: string): Promise<void> {
   const { data, tokens, episode, shortDrama, targetEpDurationSec, useGemini, charReverseMap, locReverseMap,
-    locMap, charMap, scriptedDialogue } = await planSceneBreakdown(projectId, episodeId, jobId);
-  const dialogueInRange = (from: number, to: number) => scriptedDialogue.filter(line => line.idx >= from && line.idx <= to);
+    locMap, charMap, adapted, clipSpeech } = await planSceneBreakdown(projectId, episodeId, jobId);
 
   await Job.findByIdAndUpdate(jobId, { progress: 0.6, statusMessage: `บันทึก ${data.scenes.length} ฉากลงฐานข้อมูล…`, "tokens.in": tokens.in, "tokens.out": tokens.out });
 
@@ -244,7 +372,7 @@ export async function runSceneBreakdown(projectId: string, episodeId: string, jo
     const characterIds = rawCharRefs
       .map(ref => charMap.get(charReverseMap.get(ref) ?? ref))
       .filter(Boolean);
-    const openingParagraphs = episode.paragraphs.filter(p => typeof p.idx === "number" && p.idx >= s.fromParagraph && p.idx <= s.toParagraph);
+    const openingParagraphs = s.inserted ? [] : episode.paragraphs.filter(p => typeof p.idx === "number" && p.idx >= s.fromParagraph && p.idx <= s.toParagraph);
     const firstStory = openingParagraphs.find(p => hasScriptStoryContent(p.text));
     const openingText = [openingParagraphs[0], firstStory].flatMap(p => {
       const line = p?.text?.trim().split(/\r?\n/u, 1)[0];
@@ -261,12 +389,22 @@ export async function runSceneBreakdown(projectId: string, episodeId: string, jo
       locationId,
       timeOfDay: s.timeOfDay,
       characterIds: [...new Set(characterIds)],
-      sourceRange: { fromParagraph: s.fromParagraph, toParagraph: s.toParagraph },
+      ...(!(shortDrama && s.inserted) && { sourceRange: { fromParagraph: s.fromParagraph, toParagraph: s.toParagraph } }),
       estDurationSec: s.estDurationSec,
       dramaBeat: shortDrama ? {
         timingOnly: true,
+        ...(s.inserted && { manualInsert: true, dialoguePurpose: s.addedDialogue.length ? undefined : "" }),
         ...(hasExplicitTimeJump(openingText) && { sourceTimeJump: true }),
-        dialogueBudgetSec: Math.ceil(dramaSpeechSeconds(dialogueInRange(s.fromParagraph, s.toParagraph)) * 10 - 1e-8) / 10 || 0,
+        ...(adapted && {
+          adaptedTiming: true,
+          adaptationNote: s.adaptationNote && replaceIndexes(s.adaptationNote, charReverseMap, locReverseMap),
+          actionOnlyBeats: s.actionOnlyBeats?.map(beat => ({ ...beat, action: replaceIndexes(beat.action, charReverseMap, locReverseMap) })),
+          addedDialogue: s.addedDialogue.map(line => ({ ...line,
+            speakerName: charReverseMap.get(line.speakerName) ?? line.speakerName,
+            lineTh: replaceIndexes(line.lineTh, charReverseMap, locReverseMap),
+          })),
+        }),
+        dialogueBudgetSec: Math.ceil(clipSpeech(s) * 10 - 1e-8) / 10 || 0,
         clipDurationsSec: [s.estDurationSec],
       } : undefined,
       status: "draft",
@@ -279,9 +417,11 @@ export async function runSceneBreakdown(projectId: string, episodeId: string, jo
   await Job.findByIdAndUpdate(jobId, {
     status: "succeeded",
     progress: 1,
-    statusMessage: shortDrama && totalEst !== targetEpDurationSec
-      ? `แบ่งได้ ${totalEst} วินาทีตามบท จากเป้าหมาย ${targetEpDurationSec} วินาที`
-      : null,
+    statusMessage: adapted
+      ? `ปรับแผนเป็น ${totalEst} วินาที จากเป้าหมาย ${targetEpDurationSec} วินาที`
+      : shortDrama && totalEst !== targetEpDurationSec
+        ? `แบ่งได้ ${totalEst} วินาทีตามบท จากเป้าหมาย ${targetEpDurationSec} วินาที`
+        : null,
     "tokens.in": tokens.in,
     "tokens.out": tokens.out,
     finishedAt: new Date(),

@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
+import { Icon, type IconName } from '../../components/Icon'
 import api from '../../lib/api'
 
 interface Props { episodeId: string }
@@ -24,7 +25,7 @@ const severityStyle: Record<string, string> = {
   warning: 'bg-yellow-50 border-yellow-200 text-yellow-800',
   info: 'bg-blue-50 border-blue-200 text-blue-800',
 }
-const severityIcon: Record<string, string> = { error: '✖', warning: '⚠', info: 'ℹ' }
+const severityIcon: Record<QAIssue['severity'], IconName> = { error: 'close', warning: 'warning', info: 'info' }
 
 export function ExportStep({ episodeId }: Props) {
   const [format, setFormat] = useState<'json' | 'md' | 'csv'>('md')
@@ -44,8 +45,8 @@ export function ExportStep({ episodeId }: Props) {
   })
 
   return (
-    <div className="p-6 max-w-3xl mx-auto space-y-6">
-      <h2 className="text-xl font-semibold">ขั้น 8 – Export</h2>
+    <div className="workspace-page mx-auto max-w-3xl space-y-5">
+      <h2 className="text-xl font-semibold">ขั้น 7 – Export</h2>
 
       {/* QA */}
       <div className="border rounded-lg p-4 space-y-3">
@@ -56,7 +57,7 @@ export function ExportStep({ episodeId }: Props) {
             disabled={qaLoading}
             className="text-sm px-3 py-1.5 border rounded hover:bg-gray-50 disabled:opacity-40"
           >
-            {qaLoading ? '⏳ กำลังตรวจ…' : '🔍 ตรวจสอบ'}
+            {qaLoading ? 'กำลังตรวจ…' : <><Icon name="search" className="mr-1 size-3.5" /> ตรวจสอบ</>}
           </button>
         </div>
 
@@ -64,22 +65,22 @@ export function ExportStep({ episodeId }: Props) {
           <>
             <div className="flex gap-4 text-sm items-center">
               <span className={`font-medium ${qa.summary.errors > 0 ? 'text-red-600' : 'text-gray-400'}`}>
-                ✖ {qa.summary.errors} errors
+                {qa.summary.errors} errors
               </span>
               <span className={`font-medium ${qa.summary.warnings > 0 ? 'text-yellow-600' : 'text-gray-400'}`}>
-                ⚠ {qa.summary.warnings} warnings
+                {qa.summary.warnings} warnings
               </span>
               <span className="text-xs text-gray-400">
                 ผ่าน {qa.passedChecks}/{qa.totalChecks} checks
               </span>
-              {qa.passed && <span className="text-green-600 font-medium ml-auto">✔ ผ่านทั้งหมด</span>}
+              {qa.passed && <span className="text-green-600 font-medium ml-auto">ผ่านทั้งหมด</span>}
             </div>
 
             {qa.issues.length > 0 && (
               <div className="space-y-2 max-h-72 overflow-y-auto">
                 {qa.issues.map((issue, i) => (
                   <div key={i} className={`border rounded p-2 text-sm ${severityStyle[issue.severity] ?? severityStyle.info}`}>
-                    <span className="mr-1">{severityIcon[issue.severity] ?? 'ℹ'}</span>
+                    <Icon name={severityIcon[issue.severity] ?? 'info'} className="mr-1 size-3.5" />
                     {issue.ref?.code && (
                       <span className="font-mono text-xs bg-white/60 px-1 rounded mr-1">[{issue.ref.code}]</span>
                     )}
@@ -91,7 +92,7 @@ export function ExportStep({ episodeId }: Props) {
             )}
 
             {qa.issues.length === 0 && (
-              <div className="text-sm text-green-700 bg-green-50 rounded p-3">✔ ไม่พบปัญหา</div>
+              <div className="text-sm text-green-700 bg-green-50 rounded p-3">ไม่พบปัญหา</div>
             )}
           </>
         )}
@@ -121,12 +122,12 @@ export function ExportStep({ episodeId }: Props) {
           disabled={doExport.isPending}
           className="px-5 py-2 bg-green-600 text-white rounded hover:bg-green-700 disabled:opacity-40"
         >
-          {doExport.isPending ? '⏳ กำลัง export…' : `⬇ Export .${format}`}
+          {doExport.isPending ? 'กำลัง export…' : `Export .${format}`}
         </button>
 
         {doExport.isError && (
           <div className="text-sm text-red-600 bg-red-50 rounded p-3">
-            ✖ {String((doExport.error as any)?.response?.data?.message ?? doExport.error)}
+            {String((doExport.error as any)?.response?.data?.message ?? doExport.error)}
           </div>
         )}
       </div>

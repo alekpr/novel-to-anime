@@ -1,8 +1,9 @@
+import { Icon } from '../../components/Icon'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import { useEffect, useRef, useState } from 'react'
 import {
-  DRAMA_EP_SECONDS, DRAMA_MAX_CLIP_SECONDS, DRAMA_MIN_CLIP_SECONDS, DRAMA_REPLAN_MESSAGE,
+  DRAMA_EP_SECONDS, DRAMA_MAX_CLIP_SECONDS, DRAMA_EP_DURATION_TOLERANCE_SECONDS, DRAMA_MIN_CLIP_SECONDS, DRAMA_REPLAN_MESSAGE,
   hasInvalidDramaScenes, isDramaClipDuration, minimumDramaSceneCount,
 } from '../../../../src/utils/shortDrama'
 import { AiLoadingBanner } from '../../components/AiLoadingBanner'
@@ -11,16 +12,21 @@ import { SourceTextPane } from '../../components/SourceTextPane'
 import { useJobProgress } from '../../hooks/useJobProgress'
 import { episodesApi, scenesApi } from '../../lib/api'
 import type { Scene, SceneInsertInput } from '../../lib/api'
+import type { EpisodeImageResources } from '../images/useImageResources'
 import { runningHubCountsKey } from '../video/runningHubApi'
 import { InsertSceneForm, type SceneInsertPosition } from './InsertSceneForm'
 
 interface Props {
   projectId: string
   episodeId: string
+  visible: boolean
+  showProgress: boolean
+  imageResources: EpisodeImageResources
   savedTargetDurationSec?: number | null
   onSelectScene: (sceneId: string) => void
   onSceneDeleted: (sceneId: string) => void
   onDone: () => void
+  onImages: () => void
 }
 
 function SceneCard({ scene, onClick, onDelete, deleteDisabled, selected }: {
@@ -57,9 +63,22 @@ function SceneCard({ scene, onClick, onDelete, deleteDisabled, selected }: {
       {!!scene.dramaBeat?.dialogueBudgetSec && (
         <p className="text-xs text-gray-500">เวลาพูดประมาณ {scene.dramaBeat.dialogueBudgetSec} วินาที</p>
       )}
+      {scene.dramaBeat?.adaptationNote && (
+        <details className="text-sm text-gray-700" onClick={event => event.stopPropagation()}>
+          <summary className="cursor-pointer">รายละเอียดที่ AI ปรับ</summary>
+          <p className="mt-1">{scene.dramaBeat.adaptationNote}</p>
+          {!!scene.dramaBeat.addedDialogue?.length && (
+            <ul className="mt-1 list-disc pl-5">
+              {scene.dramaBeat.addedDialogue.map((line, index) => (
+                <li key={index}>{line.speakerName} “{line.lineTh}”</li>
+              ))}
+            </ul>
+          )}
+        </details>
+      )}
       <div className="flex gap-2 text-xs text-gray-400">
-        <span>👥 {scene.characterIds.length} ตัวละคร</span>
-        {scene.shotCount && <span>🎬 {scene.shotCount} shots</span>}
+        <span>{scene.characterIds.length} ตัวละคร</span>
+        {scene.shotCount && <span>{scene.shotCount} shots</span>}
       </div>
     </div>
   )
@@ -103,7 +122,7 @@ function DeleteSceneDialog({ scene, pending, error, onCancel, onConfirm }: {
   )
 }
 
-export function ScenesStep({ projectId, episodeId, savedTargetDurationSec, onSelectScene, onSceneDeleted, onDone }: Props) {
+export function ScenesStep({ projectId, episodeId, visible, showProgress, imageResources, savedTargetDurationSec, onSelectScene, onSceneDeleted, onDone, onImages }: Props) {
   const qc = useQueryClient()
   const [jobId, setJobId] = useState<string | null>(null)
   const jobIdRef = useRef<string | null>(null)
@@ -188,6 +207,7 @@ export function ScenesStep({ projectId, episodeId, savedTargetDurationSec, onSel
 
   const totalDur = Math.round(scenes.reduce((sum, scene) => sum + scene.estDurationSec, 0))
   const usesStoryTiming = scenes.length > 0 && scenes.every(scene => scene.dramaBeat)
+  const hasAdaptedClips = scenes.some(scene => scene.dramaBeat?.adaptedTiming)
   const isAnalyzing = runS2.isPending || streamJob?.status === 'queued' || streamJob?.status === 'running'
   const needsReplan = hasInvalidDramaScenes(scenes)
   const insertPositions = Array.from({ length: scenes.length + 1 }, (_, index): SceneInsertPosition | undefined => {
@@ -197,16 +217,19 @@ export function ScenesStep({ projectId, episodeId, savedTargetDurationSec, onSel
     return { after, before, key: `${after?._id ?? 'start'}:${before?._id ?? 'end'}` }
   }).filter(position => position !== undefined)
 
-  return (
-    <div className="flex h-full min-h-0">
+  return <>
+    {visible && <div className="relative flex h-full min-h-0">
       {/* Scene list */}
-      <div className="flex-1 overflow-y-auto p-6 space-y-4">
+      <div className="workspace-page relative min-h-0 min-w-0 flex-1 space-y-5 overflow-y-auto overscroll-y-contain">
         <div className="flex flex-wrap justify-between items-center gap-3">
           <div>
             <h2 className="text-xl font-semibold">ขั้น 3 – Clips</h2>
             <p className="text-sm text-gray-600">คำนวณเวลาจากบทและแบ่งคลิปละไม่เกิน {DRAMA_MAX_CLIP_SECONDS} วินาที</p>
             {validDuration && (
-              <p className="text-sm text-gray-600">ถ้าใช้เวลาเต็มตามเป้าหมาย จะใช้คลิปอย่างน้อย {minimumDramaSceneCount(targetDurationSec)} คลิป</p>
+              <p className="text-sm text-gray-600">
+                {usesStoryTiming && `ช่วงเวลาที่ยอมรับได้ ${Math.max(DRAMA_MIN_CLIP_SECONDS, targetDurationSec - DRAMA_EP_DURATION_TOLERANCE_SECONDS)}–${targetDurationSec + DRAMA_EP_DURATION_TOLERANCE_SECONDS} วินาที `}
+                ถ้าใช้เวลาเต็มตามเป้าหมาย จะใช้คลิปอย่างน้อย {minimumDramaSceneCount(targetDurationSec)} คลิป
+              </p>
             )}
           </div>
           <form
@@ -249,21 +272,31 @@ export function ScenesStep({ projectId, episodeId, savedTargetDurationSec, onSel
             <button
               type="submit"
               disabled={isAnalyzing || !validDuration || showInsert || deleteScene.isPending}
-              className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-40"
+              className="px-4 py-2 app-primary-action rounded disabled:opacity-40"
             >
-              {isAnalyzing ? '⏳ กำลังแบ่งคลิป…' : '🤖 แบ่งคลิปอัตโนมัติ'}
+              {isAnalyzing ? 'กำลังแบ่งคลิป…' : 'แบ่งคลิปอัตโนมัติ'}
             </button>
+            {scenes.length > 0 && !needsReplan && (
+              <button type="button" onClick={onDone} className="px-6 py-2 bg-green-600 text-white rounded hover:bg-green-700">
+                ไปขั้น 4 – แบ่งช็อต <Icon name="arrowRight" className="ml-1 size-3.5" />
+              </button>
+            )}
           </form>
         </div>
-        {insertPositions.length > 0 && (
-          <button type="button" disabled={isAnalyzing || insertScene.isPending || deleteScene.isPending} aria-expanded={showInsert}
-            onClick={() => { insertScene.reset(); setShowInsert(open => !open) }}
-            className="rounded border border-blue-600 px-3 py-2 text-sm font-medium text-blue-700 disabled:opacity-50">
-            {showInsert ? 'ปิดแทรกซีน' : '+ แทรกซีน'}
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" onClick={onImages} className="text-sm font-medium text-blue-700 underline">
+            เตรียมภาพอ้างอิง
           </button>
-        )}
+          {insertPositions.length > 0 && (
+            <button type="button" disabled={isAnalyzing || insertScene.isPending || deleteScene.isPending} aria-expanded={showInsert}
+              onClick={() => { insertScene.reset(); setShowInsert(open => !open) }}
+              className="rounded border border-blue-600 px-3 py-2 text-sm font-medium text-blue-700 disabled:opacity-50">
+              {showInsert ? 'ปิดแทรกซีน' : '+ แทรกซีน'}
+            </button>
+          )}
+        </div>
         {showInsert && (
-          <InsertSceneForm projectId={projectId} positions={insertPositions} busy={insertScene.isPending}
+          <InsertSceneForm projectId={projectId} positions={insertPositions} references={imageResources.references} busy={insertScene.isPending}
             error={insertError} onSave={input => insertScene.mutate(input)} onClose={() => setShowInsert(false)} />
         )}
         {insertScene.isSuccess && !showInsert && (
@@ -298,7 +331,7 @@ export function ScenesStep({ projectId, episodeId, savedTargetDurationSec, onSel
         )}
         {usesStoryTiming && savedTargetDurationSec != null && totalDur !== Math.round(savedTargetDurationSec) && (
           <p role="status" className="text-sm text-gray-600">
-            แผนนี้ใช้ {totalDur} วินาทีตามจังหวะบท จากเป้าหมาย {Math.round(savedTargetDurationSec)} วินาที
+            แผน{hasAdaptedClips ? 'ที่ AI ปรับ' : 'จากบทเดิม'}ใช้ {totalDur} วินาที จากเป้าหมาย {Math.round(savedTargetDurationSec)} วินาที
           </p>
         )}
 
@@ -315,46 +348,40 @@ export function ScenesStep({ projectId, episodeId, savedTargetDurationSec, onSel
           ))}
         </div>
 
-        {scenes.length > 0 && !needsReplan && (
-          <button onClick={onDone} className="px-6 py-2 bg-green-600 text-white rounded hover:bg-green-700">
-            ไปขั้น 4 – แบ่งช็อต ▶
-          </button>
-        )}
-
-        <JobProgressPanel job={streamJob} onDismiss={() => setJobId(null)} />
       </div>
 
 
       {/* Source text pane */}
       {selectedScene && (
-        <div className="w-80 border-l bg-gray-50 shrink-0">
-          <div className="flex justify-between items-center px-4 py-2 border-b bg-white">
+        <aside aria-label="ต้นฉบับ" className="absolute inset-y-0 right-0 z-20 flex w-[min(20rem,100%)] shrink-0 flex-col border-l bg-gray-50 shadow-xl lg:static lg:w-80 lg:shadow-none">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-white px-4 py-2">
             <span className="text-xs font-medium text-gray-600">{selectedScene.sceneCode}</span>
             <div className="flex gap-2">
               <button
                 onClick={() => onSelectScene(selectedScene._id)}
                 disabled={needsReplan}
-                className="text-xs px-2 py-1 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-40"
+                className="text-xs px-2 py-1 app-primary-action rounded disabled:opacity-40"
               >
-                ดู Shots ▶
+                ดู Shots <Icon name="arrowRight" className="ml-1 size-3.5" />
               </button>
-              <button onClick={() => setSelectedSceneId(null)} className="text-gray-400 hover:text-gray-600 text-xs">✕</button>
+              <button aria-label="ปิด" onClick={() => setSelectedSceneId(null)} className="text-gray-400 hover:text-gray-600 text-xs"><Icon name="close" /></button>
             </div>
           </div>
           {selectedScene.dramaBeat?.manualInsert ? (
-            <div className="space-y-2 p-4 text-sm">
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-y-contain p-4 text-sm">
               <p className="whitespace-pre-wrap">{selectedScene.summary}</p>
               {selectedScene.dramaBeat.addedDialogue?.map((line, index) => (
                 <p key={index}><strong>{line.speakerName}</strong> {line.lineTh}</p>
               ))}
             </div>
           ) : <SourceTextPane episodeId={episodeId} highlightRange={selectedScene.sourceRange} />}
-        </div>
+        </aside>
       )}
       {sceneToDelete && (
         <DeleteSceneDialog scene={sceneToDelete} pending={deleteScene.isPending} error={deleteScene.error?.message}
           onCancel={() => setSceneToDelete(null)} onConfirm={() => deleteScene.mutate(sceneToDelete)} />
       )}
-    </div>
-  )
+    </div>}
+    {showProgress && <JobProgressPanel job={streamJob} onDismiss={() => setJobId(null)} />}
+  </>
 }

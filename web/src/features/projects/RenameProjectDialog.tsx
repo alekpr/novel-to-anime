@@ -63,7 +63,7 @@ export function RenameProjectDialog({ project, onClose }: { project: Project; on
           <button type="button" onClick={onClose} disabled={rename.isPending}
             className="rounded-xl border border-slate-200 px-4 py-2 text-sm hover:bg-slate-50 disabled:opacity-50">ยกเลิก</button>
           <button type="submit" disabled={!canSave || rename.isPending}
-            className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
+            className="rounded-xl app-primary-action px-4 py-2 text-sm font-semibold disabled:opacity-50">
             {rename.isPending ? 'กำลังบันทึก…' : 'บันทึกชื่อ'}
           </button>
         </div>

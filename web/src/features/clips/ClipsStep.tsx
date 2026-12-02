@@ -1,3 +1,4 @@
+import { Icon } from '../../components/Icon'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { DRAMA_REPLAN_MESSAGE, hasInvalidDramaScenes } from '../../../../src/utils/shortDrama'
@@ -11,57 +12,70 @@ import { ReferenceSlots } from '../../components/ReferenceSlots'
 import type { Clip, Scene } from '../../lib/api'
 import type { EpisodeImageResources } from '../images/useImageResources'
 
-interface Props { episodeId: string; resources: EpisodeImageResources }
+interface Props {
+  episodeId: string
+  resources: EpisodeImageResources
+  openPanels: ReadonlySet<string>
+  onTogglePanel: (key: string) => void
+}
 
-function CopyButton({ text, label = 'copy prompt' }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false)
+function CopyButton({ text, label = 'Copy Prompt' }: { text: string; label?: string }) {
+  const [status, setStatus] = useState<'idle' | 'copied' | 'error'>('idle')
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text)
+      setStatus('copied')
+      setTimeout(() => setStatus(current => current === 'copied' ? 'idle' : current), 1500)
+    } catch {
+      setStatus('error')
+    }
+  }
+
   return (
-    <button
-      onClick={() => { navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1500) }}
-      className="text-xs px-2 py-1 border rounded hover:bg-gray-50 shrink-0"
-    >
-      {copied ? '✔ copied' : label}
+    <button type="button" onClick={() => void copy()} className="palette-action shrink-0" data-tone="yellow" aria-label={label}>
+      <Icon name={status === 'copied' ? 'check' : 'copy'} className="size-3.5" />
+      <span aria-live="polite">{status === 'copied' ? 'คัดลอกแล้ว' : status === 'error' ? 'ลองคัดลอกอีกครั้ง' : label}</span>
     </button>
   )
 }
 
-function ClipCard({ clip, index, shortDrama, resources }: {
-  clip: Clip; index: number; shortDrama: boolean; resources: EpisodeImageResources
+function ClipCard({ clip, shortDrama, resources, open, onToggle }: {
+  clip: Clip; shortDrama: boolean; resources: EpisodeImageResources; open: boolean; onToggle: () => void
 }) {
-  const [open, setOpen] = useState(index === 0)
   return (
-    <div className={`border rounded-lg overflow-hidden ${clip.stale ? 'border-yellow-400' : ''}`}>
-      <button onClick={() => setOpen(o => !o)}
-        className="w-full flex justify-between items-center px-4 py-3 bg-white hover:bg-gray-50 text-left">
-        <div className="flex items-center gap-3">
-          <span className="font-mono text-sm font-medium">{clip.clipCode}</span>
-          <span className="text-xs text-gray-500">{clip.durationSec}s</span>
-          <span className="text-xs text-gray-400">@{clip.startOffsetSec}s</span>
-          {clip.stale && <span className="text-xs bg-yellow-100 text-yellow-700 px-1.5 py-0.5 rounded">⚠ stale</span>}
-          {!clip.stale && clip.videoPrompt && <span className="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded">✔ มี prompt</span>}
-        </div>
-        <span className="text-gray-400 text-sm">{open ? '▲' : '▼'}</span>
+    <div className="border-b border-divider/60 last:border-b-0">
+      <button type="button" onClick={onToggle} aria-expanded={open}
+        className="prompt-panel-toggle flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left hover:bg-slate-100 focus-visible:-outline-offset-2 sm:px-4">
+        <span className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="font-mono text-xs font-semibold text-ink">{clip.clipCode}</span>
+          <span className="text-xs tabular-nums text-gray-600">{clip.durationSec}s</span>
+          <span className="text-xs tabular-nums text-gray-500">@{clip.startOffsetSec}s</span>
+          {clip.stale && <span className="rounded-full bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-800">ต้องอัปเดต</span>}
+          {!clip.stale && clip.videoPrompt && <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800"><Icon name="check" className="size-3" /> พรอมป์พร้อม</span>}
+        </span>
+        <Icon name={open ? 'chevronUp' : 'chevronDown'} className="size-4 text-gray-600" />
       </button>
       {open && (
-        <div className="border-t bg-white px-4 pb-4 pt-3 space-y-2">
+        <div className="space-y-3 border-t border-divider/60 p-3 sm:p-4">
           {clip.stale ? (
             <p className="text-sm text-yellow-700">ข้อมูลซีนหรือภาพอ้างอิงเปลี่ยนแล้ว กรุณาสร้างพรอมป์ใหม่</p>
           ) : clip.videoPrompt ? (
             <>
-              <ReferenceSlots clip={clip} resources={resources} />
-              <div className="flex justify-between items-center">
-                <span className="text-xs text-gray-500">{shortDrama ? 'MiniMax H3 · 9:16' : 'DY Prompt'} · v{clip.promptVersion}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium tabular-nums text-gray-600">{shortDrama ? 'MiniMax H3 · 9:16' : 'DY Prompt'} · v{clip.promptVersion}</span>
                 <CopyButton text={clip.videoPrompt} />
               </div>
+              <ReferenceSlots clip={clip} resources={resources} />
               {!usesLatinVideoPrompt(clip.videoPrompt) && <p className="text-sm text-amber-800">
                 พรอมป์นี้ยังมีข้อความนอกบทพูดที่เป็นภาษาอื่น กดสร้างใหม่ที่ซีนนี้เพื่อปรับเป็นภาษาอังกฤษ
               </p>}
-              <pre className="text-xs bg-gray-50 border rounded p-3 whitespace-pre-wrap font-mono leading-relaxed overflow-x-auto max-h-96">
+              <pre className="max-h-96 overflow-auto rounded-xl bg-white p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-ink">
                 {clip.videoPrompt}
               </pre>
             </>
           ) : (
-            <div className="text-sm text-gray-400">ยังไม่มี prompt — กด "สร้าง Prompt" ที่ scene นี้</div>
+            <p className="text-sm text-gray-600">ยังไม่มีพรอมป์สำหรับคลิปนี้</p>
           )}
         </div>
       )}
@@ -69,13 +83,16 @@ function ClipCard({ clip, index, shortDrama, resources }: {
   )
 }
 
-function SceneClipsPanel({ scene, defaultOpen, batchPending, dialoguePending, onPendingChange, resources }: {
-  scene: Scene; defaultOpen?: boolean; batchPending: boolean; dialoguePending: boolean
+function SceneClipsPanel({ scene, batchPending, dialoguePending, onPendingChange, resources, openPanels, onTogglePanel }: {
+  scene: Scene; batchPending: boolean; dialoguePending: boolean
   onPendingChange: (sceneId: string, pending: boolean) => void
   resources: EpisodeImageResources
+  openPanels: ReadonlySet<string>
+  onTogglePanel: (key: string) => void
 }) {
   const qc = useQueryClient()
-  const [open, setOpen] = useState(defaultOpen ?? false)
+  const scenePanelKey = `scene:${scene._id}`
+  const open = openPanels.has(scenePanelKey)
 
   const { data: sceneDetail, refetch } = useQuery({
     queryKey: ['scene-clips', scene._id],
@@ -102,23 +119,25 @@ function SceneClipsPanel({ scene, defaultOpen, batchPending, dialoguePending, on
   const allPrompts = clips.filter(c => !c.stale).map(c => c.videoPrompt).filter(Boolean).join('\n\n---\n\n')
 
   return (
-    <div className="border rounded-lg overflow-hidden">
-      <button onClick={() => setOpen(o => !o)}
-        className="w-full flex justify-between items-center px-4 py-3 bg-white hover:bg-gray-50 text-left">
-        <div className="flex items-center gap-3">
-          <span className="font-mono text-xs text-gray-400">{scene.sceneCode}</span>
-          <span className="font-medium">{scene.title}</span>
-          <span className="text-xs text-gray-400">{scene.estDurationSec}s</span>
-          {clips.length > 0 && (
-            <span className="text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">{clips.length} clips</span>
-          )}
-        </div>
-        <span className="text-gray-400 text-sm">{open ? '▲' : '▼'}</span>
+    <section className="overflow-hidden rounded-2xl bg-white">
+      <button type="button" onClick={() => onTogglePanel(scenePanelKey)} aria-expanded={open}
+        className="prompt-panel-toggle flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-gray-50 focus-visible:-outline-offset-2 sm:px-5">
+        <span className="grid min-w-0 gap-1.5 sm:flex sm:items-center sm:gap-3">
+          <span className="w-fit rounded-full bg-blue-50 px-2.5 py-0.5 font-mono text-xs font-semibold text-blue-700">{scene.sceneCode}</span>
+          <span className="min-w-0 break-words text-sm font-semibold text-ink">{scene.title}</span>
+        </span>
+        <span className="flex shrink-0 items-center gap-2">
+          <span className="text-right text-xs tabular-nums text-gray-600">
+            {scene.estDurationSec} วินาที
+            {clips.length > 0 && <span className="block text-gray-500">{clips.length} คลิป</span>}
+          </span>
+          <Icon name={open ? 'chevronUp' : 'chevronDown'} className="size-4 text-gray-600" />
+        </span>
       </button>
       {open && (
-        <div className="border-t bg-gray-50 px-4 pb-4 pt-3 space-y-3">
+        <div className="space-y-3 border-t border-divider/60 px-4 py-3 sm:px-5">
           {scene.dramaBeat && !scene.shotsApproved && !needsReplan && <p className="text-sm text-orange-700">กดอนุมัติ All ของซีนในหน้า Shots ก่อน</p>}
-          <div className="flex justify-between items-center">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm text-gray-600">
               {scene.dramaBeat && !needsReplan
                 ? `1 คลิป · ${scene.estDurationSec} วินาที`
@@ -126,45 +145,47 @@ function SceneClipsPanel({ scene, defaultOpen, batchPending, dialoguePending, on
                   ? `${clips.length} คลิป · รวม ${clips.reduce((sum, clip) => sum + clip.durationSec, 0)} วินาที`
                   : 'ยังไม่มีแผนคลิป'}
             </span>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {clips.length > 1 && allPrompts && (
-                <CopyButton text={allPrompts} label="copy ทั้งหมด" />
+                <CopyButton text={allPrompts} label="Copy ทั้งหมด" />
               )}
               <button
-                onClick={() => genPrompt.mutate()}
+                type="button" onClick={() => genPrompt.mutate()}
                 disabled={genPrompt.isPending || batchPending || needsReplan || (!!scene.dramaBeat && (!scene.shotsApproved || dialoguePending))}
-                className="text-sm px-3 py-1.5 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-40 flex items-center gap-1.5"
+                className="palette-action" data-tone={clips.length > 0 ? 'peach' : 'blue'}
               >
-                {genPrompt.isPending && (
-                  <svg className="animate-spin h-3.5 w-3.5" viewBox="0 0 24 24" fill="none">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
-                  </svg>
-                )}
-                {genPrompt.isPending ? 'กำลังสร้าง…' : clips.length > 0 ? '↻ สร้างใหม่' : '🤖 สร้าง Prompt'}
+                <Icon name={genPrompt.isPending || clips.length > 0 ? 'refresh' : 'plus'}
+                  className={`size-3.5 ${genPrompt.isPending ? 'motion-safe:animate-spin' : ''}`} />
+                {genPrompt.isPending ? 'กำลังสร้าง…' : clips.length > 0 ? 'สร้างใหม่' : 'สร้าง Prompt'}
               </button>
             </div>
           </div>
           {genPrompt.isError && (
             <div className="text-xs text-red-600 bg-red-50 rounded p-2">
-              ✖ {String((genPrompt.error as any)?.response?.data?.error ?? (genPrompt.error as any)?.response?.data?.message ?? genPrompt.error)}
+              {String((genPrompt.error as any)?.response?.data?.error ?? (genPrompt.error as any)?.response?.data?.message ?? genPrompt.error)}
             </div>
           )}
           {genPrompt.isSuccess && (
             <div className="text-xs text-green-700 bg-green-50 rounded p-2">
-              ✔ สร้างแล้ว {clips.length} clips
+              สร้างแล้ว {clips.length} clips
             </div>
           )}
-          {clips.map((clip, i) => (
-            <ClipCard key={clip.clipCode} clip={clip} index={i} shortDrama={!!scene.dramaBeat} resources={resources} />
-          ))}
+          {clips.length > 0 && (
+            <div className="overflow-hidden rounded-xl bg-gray-50">
+              {clips.map(clip => {
+                const panelKey = `clip:${scene._id}:${clip.clipCode}`
+                return <ClipCard key={clip.clipCode} clip={clip} shortDrama={!!scene.dramaBeat} resources={resources}
+                  open={openPanels.has(panelKey)} onToggle={() => onTogglePanel(panelKey)} />
+              })}
+            </div>
+          )}
         </div>
       )}
-    </div>
+    </section>
   )
 }
 
-export function ClipsStep({ episodeId, resources }: Props) {
+export function ClipsStep({ episodeId, resources, openPanels, onTogglePanel }: Props) {
   const qc = useQueryClient()
   const approvalPending = useIsMutating({ mutationKey: shotApprovalKey(episodeId) }) > 0
   const { data: episodeStatus } = useEpisodeStatus(episodeId)
@@ -200,35 +221,41 @@ export function ClipsStep({ episodeId, resources }: Props) {
   const failures = genAll.data?.results.filter(result => result.clipCount === 0 || result.errors.length) ?? []
 
   return (
-    <div className="p-6 max-w-4xl mx-auto space-y-4">
-      <div className="flex flex-wrap justify-between items-start gap-3">
-        <div>
-          <h2 className="text-xl font-semibold">ขั้น 6 – Data Prompt</h2>
-          <p className="text-sm text-gray-500 mt-1">
-            {shortDrama ? 'MiniMax H3 แนวตั้ง 9:16 · 1 ซีนต่อคลิป' : 'สร้างพรอมป์รายซีนหรือทั้งตอน'}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-        {showRemaining && <button type="button" onClick={() => genAll.mutate(true)}
-          disabled={batchBusy || !remainingReady || (dialoguePending && missingScenes.some(scene => scene.dramaBeat && !isSilentInsertedScene(scene)))}
-          className="rounded border border-blue-600 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-40">
-          {genAll.isPending && genAll.variables ? 'กำลังสร้างพรอมป์ที่เหลือ…' : 'สร้าง Prompt ที่เหลือ'}
-        </button>}
-        <button
-          onClick={() => genAll.mutate(false)}
-          disabled={batchBusy || scenes.length === 0 || hasUnapprovedScenes || needsReplan || dialoguePending}
-          className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-40 text-sm shrink-0 flex items-center gap-2"
-        >
-          {genAll.isPending && !genAll.variables && (
-            <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24" fill="none">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
-            </svg>
+    <div className="workspace-page mx-auto max-w-5xl space-y-4">
+      <header className="space-y-3 rounded-2xl bg-white p-4 sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold tracking-tight text-ink sm:text-xl">ขั้น 5 – Data Prompt</h2>
+            <p className="mt-1 text-sm text-gray-500">
+              {shortDrama ? 'MiniMax H3 แนวตั้ง 9:16 · 1 ซีนต่อคลิป' : 'สร้างพรอมป์รายซีนหรือทั้งตอน'}
+            </p>
+          </div>
+          {scenes.length > 0 && (
+            <p className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium tabular-nums text-gray-700">
+              {readyClips.length > 0 && <Icon name="check" className="size-3.5 text-green-700" />}
+              พร้อมใช้ {readyClips.length}{plannedCount ? `/${plannedCount}` : ''} คลิป · {readyClips.reduce((sum, clip) => sum + clip.durationSec, 0)} วินาที
+            </p>
           )}
-          {genAll.isPending && !genAll.variables ? 'กำลังสร้างทั้งหมด…' : '🤖 สร้างทั้งหมด'}
-        </button>
         </div>
-      </div>
+        <div className="flex flex-wrap items-center gap-2 border-t border-divider/60 pt-3">
+          {showRemaining && <button type="button" onClick={() => genAll.mutate(true)}
+            disabled={batchBusy || !remainingReady || (dialoguePending && missingScenes.some(scene => scene.dramaBeat && !isSilentInsertedScene(scene)))}
+            className="palette-action" data-tone="mint">
+            <Icon name={genAll.isPending && genAll.variables ? 'refresh' : 'plus'}
+              className={`size-3.5 ${genAll.isPending && genAll.variables ? 'motion-safe:animate-spin' : ''}`} />
+            {genAll.isPending && genAll.variables ? 'กำลังสร้างพรอมป์ที่เหลือ…' : 'สร้าง Prompt ที่เหลือ'}
+          </button>}
+          <button
+            type="button" onClick={() => genAll.mutate(false)}
+            disabled={batchBusy || scenes.length === 0 || hasUnapprovedScenes || needsReplan || dialoguePending}
+            className="palette-action" data-tone="periwinkle"
+          >
+            <Icon name={genAll.isPending && !genAll.variables ? 'refresh' : 'play'}
+              className={`size-3.5 ${genAll.isPending && !genAll.variables ? 'motion-safe:animate-spin' : ''}`} />
+            {genAll.isPending && !genAll.variables ? 'กำลังสร้างทั้งหมด…' : 'สร้างทั้งหมด'}
+          </button>
+        </div>
+      </header>
 
       <AiLoadingBanner job={null} pending={genAll.isPending} label={genAll.variables ? 'AI กำลังสร้างพรอมป์ที่เหลือ' : 'AI กำลังสร้างพรอมป์ทั้งตอน'} />
       {needsReplan && <p className="text-sm text-orange-700">{DRAMA_REPLAN_MESSAGE}</p>}
@@ -240,21 +267,15 @@ export function ClipsStep({ episodeId, resources }: Props) {
           {result.sceneCode} · {result.errors.join(' · ')}
         </p>
       ))}
-      {scenes.length > 0 && (
-        <div className="text-xs text-gray-500">
-          พร้อมใช้ {readyClips.length}{plannedCount ? `/${plannedCount}` : ''} คลิป · {readyClips.reduce((sum, clip) => sum + clip.durationSec, 0)} วินาที
-        </div>
-      )}
-
       {isLoading && <div className="text-gray-400">กำลังโหลด…</div>}
       {!isLoading && scenes.length === 0 && (
-        <div className="text-gray-400 text-sm bg-gray-50 rounded p-4">ยังไม่มี scenes — รัน Scene Breakdown ก่อน</div>
+        <p className="rounded-2xl bg-white p-4 text-sm text-gray-600">ยังไม่มีซีน ให้แบ่งคลิปในขั้น 3 ก่อน</p>
       )}
 
       <div className="space-y-3">
-        {scenes.map((sc, i) => <SceneClipsPanel key={sc._id} scene={sc} defaultOpen={i === 0}
+        {scenes.map(sc => <SceneClipsPanel key={sc._id} scene={sc}
           batchPending={genAll.isPending || approvalPending} dialoguePending={dialoguePending && !isSilentInsertedScene(sc)} onPendingChange={onPendingChange}
-          resources={resources} />)}
+          resources={resources} openPanels={openPanels} onTogglePanel={onTogglePanel} />)}
       </div>
     </div>
   )

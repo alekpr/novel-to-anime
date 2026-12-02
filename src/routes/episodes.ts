@@ -170,9 +170,9 @@ export async function episodeRoutes(app: FastifyInstance) {
       steps: [
         { key: "import",  label: "นำเข้า",   status: step(hasText, true, hasText) },
         { key: "bible",   label: "Bible",    status: step(bibleApproved, hasText, chars.length > 0 || locs.length > 0) },
+        { key: "images",  label: "ภาพ Prompt", status: step(false, bibleApproved, false) },
         { key: "scenes",  label: "Scenes",   status: step(scenesReady, bibleApproved, hasScenes) },
         { key: "shots",   label: "Shots",    status: step(shotsApproved, scenesReady, hasShots) },
-        { key: "images",  label: "ภาพ Prompt", status: step(false, scenesReady && hasShots, false) },
         { key: "clips",   label: "Clips",    status: step(clipsHavePrompts, scenesReady && hasShots, scenesWithClips > 0) },
         { key: "video",   label: "Video Prompt", status: step(false, (dialogueApproved || hasSilentInsertedPrompt) && scenesWithClips > 0, false) },
         { key: "export",  label: "Export",   status: step(false, hasShots, false) },

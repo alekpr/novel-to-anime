@@ -1,3 +1,4 @@
+import { Icon } from './Icon'
 import type { Job } from '../lib/api'
 
 interface Props {
@@ -17,7 +18,7 @@ export function JobProgressPanel({ job, onDismiss }: Props) {
       <div className="flex justify-between items-start mb-2">
         <div className="font-medium text-sm">งาน {job.stage}</div>
         {(job.status === 'succeeded' || failed || cancelled) && (
-          <button onClick={onDismiss} className="text-gray-400 hover:text-gray-600 text-xs">✕</button>
+          <button aria-label="ปิด" onClick={onDismiss} className="text-gray-400 hover:text-gray-600 text-xs"><Icon name="close" /></button>
         )}
       </div>
       <div className="w-full bg-gray-100 rounded-full h-2 mb-2">
@@ -25,7 +26,7 @@ export function JobProgressPanel({ job, onDismiss }: Props) {
       </div>
       <div className="max-h-48 overflow-y-auto whitespace-pre-line break-words text-xs text-gray-500">
         {job.status === 'running' && `กำลังทำงาน… ${pct}%`}
-        {job.status === 'succeeded' && '✔ เสร็จแล้ว'}
+        {job.status === 'succeeded' && 'เสร็จแล้ว'}
         {failed && (job.error || 'งานหยุดกลางทาง กรุณาลองอีกครั้ง')}
         {cancelled && 'ยกเลิกงาน AI แล้ว'}
         {job.status === 'queued' && 'รอคิว…'}

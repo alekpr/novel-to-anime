@@ -21,7 +21,7 @@ function FootagePlayer({ file, clipCode }: { file: File; clipCode: string }) {
     <>
       <video ref={video} controls playsInline preload="metadata" aria-label={`วิดีโอ ${clipCode}`}
         onError={() => setFailed(true)} onLoadedMetadata={() => setFailed(false)} hidden={failed}
-        className="mx-auto max-h-[70dvh] w-full rounded-lg bg-slate-950" />
+        className="mx-auto max-h-[56dvh] w-full rounded-lg bg-slate-950 object-contain" />
       {failed && <p role="alert" className="text-sm text-red-700">เปิดเล่นไฟล์ {file.name} จาก Footages ไม่สำเร็จ</p>}
     </>
   )
@@ -51,7 +51,7 @@ export function RunningHubFootage({ projectId, episodeNumber, sceneCode, clipCod
               {resources.busy === 'footages' ? 'กำลังเปิดโฟลเดอร์…' : 'อนุญาตให้บันทึกใน Footages'}
             </button>
           ) : (
-            <button type="button" onClick={onImages} className="font-medium underline">เลือกโฟลเดอร์ที่ขั้น 5</button>
+            <button type="button" onClick={onImages} className="font-medium underline">เลือกโฟลเดอร์ใน Bible & Ref</button>
           )}
           {resources.error?.target === 'footages' && <p role="alert">{resources.error.message}</p>}
         </div>

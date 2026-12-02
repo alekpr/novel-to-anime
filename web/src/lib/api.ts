@@ -3,7 +3,7 @@ import type { CameraMovementType, CameraSetup, DramaCameraAngle, PortraitFraming
 import type { OffscreenAudioSource } from '../../../src/utils/dramaDialogue'
 import type { VideoReferenceSlot } from '../../../src/utils/videoClipInputs'
 import type { SceneShotRevision, ShotDetailsSuggestion } from '../../../src/schemas/shotDetails'
-import { trackAiWork } from './aiWork'
+import { trackAiWork, type AiWorkScope } from './aiWork'
 
 const api = axios.create({ baseURL: '/api' })
 
@@ -16,11 +16,11 @@ api.interceptors.response.use(
   }
 )
 
-export function postAi<T>(label: string, url: string, data?: unknown, config?: Parameters<typeof api.post>[2]) {
+export function postAi<T>(label: string, url: string, data?: unknown, config?: Parameters<typeof api.post>[2], scope?: AiWorkScope) {
   const id = crypto.randomUUID()
   const request = api.post<T>(url, data, { ...config, headers: { ...config?.headers, 'x-ai-operation-id': id } })
   let finished = false
-  const done = trackAiWork({ label, cancel: async () => {
+  const done = trackAiWork({ label, scope, cancel: async () => {
     while (!finished) {
       const { data } = await api.post<{ cancelled: boolean }>(`/ai-operations/${id}/cancel`)
       if (data.cancelled) break
@@ -38,9 +38,9 @@ export function finishAiJob(id: string) {
   trackedJobs.delete(id)
 }
 
-function startAiJob(label: string, url: string, data: unknown) {
+function startAiJob(label: string, url: string, data: unknown, scope?: AiWorkScope) {
   const request = api.post<{ jobId: string }>(url, data).then(r => r.data.jobId)
-  const done = trackAiWork({ label, cancel: async () => {
+  const done = trackAiWork({ label, scope, cancel: async () => {
     const id = await request.catch(() => undefined)
     if (id) {
       await api.post(`/jobs/${id}/cancel`)
@@ -168,6 +168,8 @@ export interface Scene {
   shotsApproved?: boolean
   shotReferenceKeys?: string[]
   dramaBeat?: {
+    adaptedTiming?: boolean
+    adaptationNote?: string
     manualInsert?: boolean
     entry?: string; exit?: string; dialoguePurpose?: string; dialogueBudgetSec?: number
     cutFromPrevious?: { kind: 'action' | 'reaction' | 'interruption' | 'change'; paragraph: number; cue: string }
@@ -268,7 +270,7 @@ export const episodesApi = {
     api.post<Episode>(`/projects/${projectId}/episodes`, data).then(r => r.data),
   get: (id: string) => api.get<Episode>(`/episodes/${id}`).then(r => r.data),
   runStage: (id: string, stage: string, opts?: { targetDurationSec?: number | null; regenerateAll?: boolean; confirmBibleRerun?: boolean }) =>
-    startAiJob(({ S1: 'AI กำลังสร้าง Story Bible', S2: 'AI กำลังแบ่งคลิป', S3: 'AI กำลังสร้าง Shots ทั้งตอน', S5: 'AI กำลังตรวจคุณภาพ' })[stage] ?? 'AI กำลังทำงาน', `/episodes/${id}/run/${stage}`, opts ?? {}),
+    startAiJob(({ S1: 'AI กำลังสร้าง Story Bible', S2: 'AI กำลังแบ่งคลิป', S3: 'AI กำลังสร้าง Shots ทั้งตอน', S5: 'AI กำลังตรวจคุณภาพ' })[stage] ?? 'AI กำลังทำงาน', `/episodes/${id}/run/${stage}`, opts ?? {}, stage === 'S2' ? 'scenes' : undefined),
 }
 
 // Characters
@@ -284,13 +286,13 @@ export const charactersApi = {
   update: (id: string, data: Partial<Character>) => api.patch<Character>(`/characters/${id}`, data).then(r => r.data),
   approve: (id: string) => api.post<Character>(`/characters/${id}/approve`).then(r => r.data),
   delete: (id: string) => api.delete(`/characters/${id}`).then(r => r.data),
-  generateOutfitPrompts: (id: string) => postAi<{ updated: number; character: Character }>('AI กำลังเขียนพรอมป์ชุด', `/characters/${id}/generate-outfit-prompts`).then(r => r.data),
+  generateOutfitPrompts: (id: string) => postAi<{ updated: number; character: Character }>('AI กำลังเขียนพรอมป์ชุด', `/characters/${id}/generate-outfit-prompts`, undefined, undefined, 'images').then(r => r.data),
   regenerateAppearance: (id: string, episodeNumber?: number) => postAi<Character>(
-    'AI กำลังออกแบบชุดให้เข้ากับเรื่อง', `/characters/${id}/regenerate-appearance`, { episodeNumber },
+    'AI กำลังออกแบบชุดให้เข้ากับเรื่อง', `/characters/${id}/regenerate-appearance`, { episodeNumber }, undefined, 'images',
   ).then(r => r.data),
-  resetAppearance: (id: string) => api.post<Character>(`/characters/${id}/reset-appearance`).then(r => r.data),
-  regenerateVoicePrompt: (id: string) => postAi<Character>('AI กำลังเขียนพรอมป์เสียง', `/characters/${id}/regenerate-voice-prompt`).then(r => r.data),
-  fixUnknown: (id: string) => postAi<Character>('AI กำลังเติมข้อมูลตัวละคร', `/characters/${id}/fix-unknown`).then(r => r.data),
+  resetAppearance: (id: string) => postAi<Character>('AI กำลังคืนรูปลักษณ์จากต้นฉบับ', `/characters/${id}/reset-appearance`, undefined, undefined, 'images').then(r => r.data),
+  regenerateVoicePrompt: (id: string) => postAi<Character>('AI กำลังเขียนพรอมป์เสียง', `/characters/${id}/regenerate-voice-prompt`, undefined, undefined, 'images').then(r => r.data),
+  fixUnknown: (id: string) => api.post<Character>(`/characters/${id}/fix-unknown`).then(r => r.data),
   uploadAudio: (id: string, file: File) => {
     const form = new FormData(); form.append('audio', file)
     return api.post<{ audioReference: string }>(`/characters/${id}/audio-reference`, form).then(r => r.data)
@@ -322,8 +324,8 @@ export const locationsApi = {
   list: (projectId: string) => api.get<Location[]>(`/projects/${projectId}/locations`).then(r => r.data),
   update: (id: string, data: Partial<Location>) => api.patch<Location>(`/locations/${id}`, data).then(r => r.data),
   approve: (id: string) => api.post<Location>(`/locations/${id}/approve`).then(r => r.data),
-  regeneratePrompts: (id: string) => postAi<Location>('AI กำลังเขียนพรอมป์สถานที่', `/locations/${id}/regenerate-prompts`).then(r => r.data),
-  resetPrompts: (id: string) => api.post<Location>(`/locations/${id}/reset-prompts`).then(r => r.data),
+  regeneratePrompts: (id: string) => postAi<Location>('AI กำลังเขียนพรอมป์สถานที่', `/locations/${id}/regenerate-prompts`, undefined, undefined, 'images').then(r => r.data),
+  resetPrompts: (id: string) => postAi<Location>('AI กำลังเขียนพรอมป์สถานที่จากต้นฉบับ', `/locations/${id}/reset-prompts`, undefined, undefined, 'images').then(r => r.data),
 }
 
 // Scenes
@@ -359,6 +361,8 @@ export type ShotTimingPlan = {
 
 export const shotsApi = {
   list: (sceneId: string) => api.get<Shot[]>(`/scenes/${sceneId}/shots`).then(r => r.data),
+  saveReferences: (sceneId: string, referenceKeys: string[], editedOutfitIds: string[]) =>
+    api.patch<{ referenceKeys: string[] }>(`/scenes/${sceneId}/shot-references`, { referenceKeys, editedOutfitIds }).then(r => r.data),
   saveTiming: (sceneId: string, plan: ShotTimingPlan) =>
     api.patch<{ durationSec: number }>(`/scenes/${sceneId}/shot-timing`, plan).then(r => r.data),
   update: (id: string, data: Partial<Shot>, updatedAt?: string) => api.patch<Shot>(`/shots/${id}`, data,
@@ -418,9 +422,6 @@ export const promptsApi = {
   saveClipPrompt: (sceneId: string, clipCode: string, input: { videoPrompt: string; promptVersion: number; referenceSelection?: ({ existingIndex: number } | { resourceKey: string })[] }) =>
     api.patch<Pick<Clip, 'videoPrompt' | 'promptVersion' | 'promptRevision' | 'referenceSlots'>>(
       `/scenes/${sceneId}/clips/${encodeURIComponent(clipCode)}/prompt`, input).then(r => r.data),
-  reviseClip: (sceneId: string, clipCode: string, input: { comment: string; promptVersion: number; sourceJobId?: string; readyReferenceKeys: string[] }) =>
-    postAi<Pick<Clip, 'videoPrompt' | 'promptVersion' | 'promptRevision' | 'referenceSlots'>>(
-      'AI กำลังแก้พรอมป์ตามคอมเมนต์', `/scenes/${sceneId}/clips/${encodeURIComponent(clipCode)}/revise-prompt`, input).then(r => r.data),
 }
 
 // Optimize (S7)

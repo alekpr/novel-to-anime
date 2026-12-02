@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query'
+import { CardDialogClose } from '../../components/CardDialogClose'
+import { Icon } from '../../components/Icon'
 import type { EpisodeImageResources } from './useImageResources'
 import { referenceUpdateKey, updateReferencePrompt } from './updateReferencePrompt'
 
@@ -39,7 +41,7 @@ export function RefTabWarnings({ slotKeys, resources }: { slotKeys: string[]; re
       {missing > 0 && (
         <span className="inline-flex size-5 items-center justify-center rounded-full bg-orange-100 text-xs font-bold text-orange-800"
           title={`ยังไม่ได้แนบรูป ${missing} รายการ`}>
-          <span aria-hidden="true">⚠</span>
+          <Icon name="warning" className="size-3.5" />
           <span className="sr-only">ยังไม่ได้แนบรูป {missing} รายการ</span>
         </span>
       )}
@@ -54,18 +56,31 @@ export function RefTabWarnings({ slotKeys, resources }: { slotKeys: string[]; re
   )
 }
 
-export function RefStatusBadges({ slotKeys, resources }: { slotKeys: string[]; resources: EpisodeImageResources }) {
+export function RefStatusBadges({ slotKeys, resources, compact = false }: {
+  slotKeys: string[]; resources: EpisodeImageResources; compact?: boolean
+}) {
   if (resources.isLoading) return null
   const { ready, pending, missing, unavailable } = countRefStatuses(slotKeys, resources)
   const items = [
-    { count: missing, icon: '⚠', text: 'ยังไม่ได้แนบรูป', color: 'border border-orange-400 bg-orange-100 text-orange-800 font-semibold' },
-    { count: unavailable, icon: '!', text: 'เปิดรูปไม่ได้', color: 'bg-red-50 text-red-700 font-medium' },
-    { count: pending, icon: '!', text: 'รออัปเดต Ref', color: 'bg-amber-100 text-amber-900 font-medium' },
-    { count: ready, icon: '✓', text: 'อัปเดต Ref แล้ว', color: 'bg-green-100 text-green-800 font-medium' },
-  ]
-  return items.filter(item => item.count > 0).map(item => (
+    { count: missing, icon: 'warning', text: 'ยังไม่ได้แนบรูป', short: 'ขาดรูป', color: 'border border-orange-400 bg-orange-100 text-orange-800 font-semibold' },
+    { count: unavailable, icon: 'close', text: 'เปิดรูปไม่ได้', short: 'เปิดไม่ได้', color: 'bg-red-50 text-red-700 font-medium' },
+    { count: pending, icon: 'clock', text: 'รออัปเดต Ref', short: 'รออัปเดต', color: 'bg-amber-100 text-amber-900 font-medium' },
+    { count: ready, icon: 'check', text: 'อัปเดต Ref แล้ว', short: 'Ref พร้อม', color: 'bg-green-100 text-green-800 font-medium' },
+  ] as const
+  const statuses = items.filter(item => item.count > 0)
+  if (compact) {
+    const primary = statuses[0]
+    return primary && (
+      <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs ${primary.color}`}
+        title={statuses.map(item => slotKeys.length > 1 ? `${item.text} ${item.count}` : item.text).join(' · ')}>
+        {(primary.icon === 'clock' || primary.icon === 'check') && <Icon name={primary.icon} className="size-3" />}
+        {primary.short}
+      </span>
+    )
+  }
+  return statuses.map(item => (
     <span key={item.text} className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs ${item.color}`}>
-      <span aria-hidden="true">{item.icon}</span>{item.text}{slotKeys.length > 1 && ` ${item.count}`}
+      <Icon name={item.icon} className="size-3.5" />{item.text}{slotKeys.length > 1 && ` ${item.count}`}
     </span>
   ))
 }
@@ -95,14 +110,14 @@ export function ImageWorkspaceControls({ resources }: { resources: EpisodeImageR
         <h3 className="text-sm font-semibold">โฟลเดอร์งานภาพ</h3>
         {resources.total > 0 && (
           <span className={`text-xs font-medium ${resources.complete ? 'text-green-700' : 'text-slate-600'}`}>
-            {resources.complete && '✔ '}ภาพอ้างอิงพร้อม {resources.ready}/{resources.total}
+            ภาพอ้างอิงพร้อม {resources.ready}/{resources.total}
           </span>
         )}
       </div>
       {resources.folderName && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="min-w-0 break-words text-sm font-medium">
-            {resources.folderStatus === 'ready' && <span aria-hidden="true" className="mr-1.5 text-green-700">✔</span>}
+            {resources.folderStatus === 'ready' && <Icon name="check" className="mr-1.5 size-3.5 text-green-700" />}
             {resources.folderName} / Images
           </p>
           {resources.supported && (
@@ -164,7 +179,15 @@ export function ImageWorkspaceControls({ resources }: { resources: EpisodeImageR
   )
 }
 
-function ReferenceImagePreview({ file }: { file: File }) {
+export type CardCoverAction = { label: string; onClick: () => void; allowEmpty?: boolean }
+
+function ReferenceImagePreview({ file, cover = false, staticCover = false, extraImages = 0, action }: {
+  file: File
+  cover?: boolean
+  staticCover?: boolean
+  extraImages?: number
+  action?: CardCoverAction
+}) {
   const titleId = useId()
   const preview = useRef<HTMLImageElement>(null)
   const enlarged = useRef<HTMLImageElement>(null)
@@ -175,7 +198,7 @@ function ReferenceImagePreview({ file }: { file: File }) {
     if (preview.current) preview.current.src = url
     if (dialog.current?.open && enlarged.current) enlarged.current.src = url
     return () => URL.revokeObjectURL(url)
-  }, [file])
+  }, [file, staticCover])
 
   function showPreview() {
     const src = preview.current?.getAttribute('src')
@@ -184,42 +207,82 @@ function ReferenceImagePreview({ file }: { file: File }) {
     dialog.current.showModal()
   }
 
+  if (staticCover) return (
+    <img ref={preview} alt={file.name}
+      className="block aspect-square w-36 shrink-0 rounded-lg bg-slate-50 object-cover object-top sm:w-48" />
+  )
+
   return (
     <>
-      <button type="button" aria-label={`ดูภาพขนาดใหญ่ ${file.name}`} aria-haspopup="dialog"
-        onClick={showPreview}
-        className="w-36 shrink-0 cursor-zoom-in overflow-hidden rounded-lg border border-slate-300 bg-slate-50 hover:border-blue-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 sm:w-48">
-        <img ref={preview} alt="" className="block h-auto max-h-64 w-full object-contain" />
-        <span className="block border-t border-slate-200 px-2 py-1.5 text-xs font-medium text-blue-700">ดูภาพใหญ่</span>
+      <button type="button" aria-label={action?.label ?? `ดูภาพขนาดใหญ่ ${file.name}`} aria-haspopup="dialog"
+        onClick={action?.onClick ?? showPreview}
+        className={`${action ? '' : 'cursor-zoom-in'} overflow-hidden bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-600 ${cover
+          ? 'resource-card-cover relative block w-full rounded-xl hover:bg-slate-100 focus-visible:-outline-offset-2'
+          : 'w-36 shrink-0 rounded-lg border border-slate-300 hover:border-blue-500 focus-visible:outline-offset-2 sm:w-48'}`}>
+        <img ref={preview} alt="" loading={cover ? 'lazy' : undefined}
+          className={`block w-full ${cover ? 'aspect-square object-cover object-top' : 'h-auto max-h-64 object-contain'}`} />
+        {cover ? extraImages > 0 && (
+          <span className="absolute bottom-2.5 right-2.5 rounded-full border border-divider bg-white px-2.5 py-1 text-xs font-medium text-slate-700">
+            อีก {extraImages} รูป
+          </span>
+        ) : <span className="block border-t border-slate-200 px-2 py-1.5 text-xs font-medium text-blue-700">ดูภาพใหญ่</span>}
       </button>
-      <dialog ref={dialog} aria-labelledby={titleId}
+      {!action && <dialog ref={dialog} aria-labelledby={titleId}
         onClick={event => { if (event.target === event.currentTarget) event.currentTarget.close() }}
         onClose={() => { if (!dialog.current?.open) enlarged.current?.removeAttribute('src') }}
         className="m-auto w-[94vw] max-w-7xl overflow-hidden rounded-xl border border-slate-700 bg-slate-950 text-white shadow-2xl backdrop:bg-black/80">
         <div>
           <div className="flex items-center justify-between gap-3 border-b border-slate-700 px-3 py-2 sm:px-4">
             <h3 id={titleId} title={file.name} className="min-w-0 truncate text-sm font-medium">{file.name}</h3>
-            <button type="button" autoFocus onClick={() => dialog.current?.close()}
-              className="shrink-0 rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2">
-              ปิด
-            </button>
+            <CardDialogClose onClick={() => dialog.current?.close()} onDark />
           </div>
           <img ref={enlarged} alt={file.name} className="block h-[min(75dvh,960px)] w-full object-contain p-2 sm:p-4" />
         </div>
-      </dialog>
+      </dialog>}
     </>
   )
 }
 
-export function ImageResourceSlot({ slotKey, resources }: { slotKey: string; resources: EpisodeImageResources }) {
+export function ReferenceCardCover({ slotKeys, resources, action }: {
+  slotKeys: readonly string[]
+  resources: EpisodeImageResources
+  action?: CardCoverAction
+}) {
+  const references = [...new Set(slotKeys)].map(key => resources.references[key])
+  const files = references.flatMap(reference => reference?.status === 'ready' ? [reference.file] : [])
+  const placeholderClass = 'grid aspect-square w-full place-content-center justify-items-center gap-2 rounded-xl border border-dashed border-divider bg-slate-50 px-3 text-center text-gray-500'
+  const placeholder = (
+    <>
+      <svg aria-hidden="true" className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="4" width="18" height="16" rx="3" />
+        <path d="m4 16 5-5 4 4 2-2 5 5" />
+        <circle cx="15.5" cy="8.5" r="1" />
+      </svg>
+      <span className="text-xs">
+        {resources.isLoading && slotKeys.length ? 'กำลังโหลดรูป…'
+          : references.some(Boolean) || (resources.loadFailed && slotKeys.length) ? 'เปิดรูปอ้างอิงไม่ได้' : 'ยังไม่ได้แนบรูป'}
+      </span>
+    </>
+  )
+  return (
+    <div className="mx-3 mt-3">
+      {files.length ? <ReferenceImagePreview file={files[0]} cover extraImages={files.length - 1} action={action} />
+        : action?.allowEmpty ? (
+          <button type="button" className={`resource-card-cover ${placeholderClass} hover:bg-slate-100`}
+            aria-label={action.label} aria-haspopup="dialog" onClick={action.onClick}>{placeholder}</button>
+        ) : <div className={placeholderClass}>{placeholder}</div>}
+    </div>
+  )
+}
+
+export function useImageReferenceUpdate(slotKey: string, projectId: string) {
   const qc = useQueryClient()
-  const { projectId } = resources
-  const reference = resources.references[slotKey]
-  const file = reference?.status === 'ready' ? reference.file : undefined
   const mutationKey = referenceUpdateKey(projectId)
+  const slotMutationKey = [...mutationKey, slotKey]
   const updatingRef = useIsMutating({ mutationKey }) > 0
+  const updatingSlot = useIsMutating({ mutationKey: slotMutationKey, exact: true }) > 0
   const updateRef = useMutation({
-    mutationKey: [...mutationKey, slotKey],
+    mutationKey: slotMutationKey,
     mutationFn: () => updateReferencePrompt(projectId, slotKey),
     onSuccess: ({ promptUpdates }) => {
       const episodeIds = new Set(promptUpdates.map(update => update.episodeId))
@@ -237,14 +300,59 @@ export function ImageResourceSlot({ slotKey, resources }: { slotKey: string; res
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ['image-workspace', projectId] }),
   })
-  const busy = resources.busy !== null || updateRef.isPending
+  return { updateRef, updatingRef, updatingSlot }
+}
+
+export function ReferenceUpdateFeedback({ updateRef, refUpdated }: {
+  updateRef: ReturnType<typeof useImageReferenceUpdate>['updateRef']
+  refUpdated: boolean
+}) {
   const promptUpdates = updateRef.data?.promptUpdates ?? []
   const failed = promptUpdates.filter(update => update.error)
   const deferred = promptUpdates.filter(update => update.needsRefresh)
   const updated = promptUpdates.length - failed.length - deferred.length
   return (
+    <>
+      {updateRef.isPending && (
+        <p role="status" className="flex items-center gap-2 text-xs text-blue-700">
+          <span aria-hidden="true" className="size-3 animate-spin rounded-full border-2 border-current border-r-transparent" />
+          กำลังอ่านภาพและตรวจ Video Prompt ที่ใช้ภาพนี้…
+        </p>
+      )}
+      {updateRef.isError && <p role="alert" className="text-xs text-red-700">{updateRef.error.message}</p>}
+      {updateRef.isSuccess && refUpdated && (
+        <p role="status" className="text-xs text-green-700">
+          อัปเดต Ref แล้ว
+          {updated > 0 && ` · Video Prompt ใหม่ ${updated} ซีน ดูได้ในขั้น Video Prompt`}
+          {promptUpdates.length === 0 && ' · ยังไม่มี Video Prompt ที่ใช้ภาพนี้'}
+        </p>
+      )}
+      {deferred.length > 0 && <p role="status" className="text-xs text-amber-800">
+        ใช้ภาพหลักแล้ว · สร้างพรอมป์ใหม่ในขั้น Data Prompt สำหรับ {deferred.map(update => update.sceneCode).join(', ')}
+      </p>}
+      {failed.length > 0 && (
+        <ul role="alert" className="space-y-0.5 text-xs text-amber-800">
+          {failed.map(update => (
+            <li key={update.sceneId}>{update.sceneCode} · {update.error}</li>
+          ))}
+        </ul>
+      )}
+    </>
+  )
+}
+
+export function ImageResourceSlot({ slotKey, resources, staticCover }: {
+  slotKey: string
+  resources: EpisodeImageResources
+  staticCover?: boolean
+}) {
+  const reference = resources.references[slotKey]
+  const file = reference?.status === 'ready' ? reference.file : undefined
+  const { updateRef, updatingRef, updatingSlot } = useImageReferenceUpdate(slotKey, resources.projectId)
+  const busy = resources.busy !== null || updatingSlot
+  return (
     <div className="mt-2 flex flex-wrap items-start gap-3 rounded-lg border bg-white p-3">
-      {file && <ReferenceImagePreview file={file} />}
+      {file && <ReferenceImagePreview file={file} staticCover={staticCover} />}
       <div className="min-w-0 flex-1 basis-40 space-y-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -269,7 +377,7 @@ export function ImageResourceSlot({ slotKey, resources }: { slotKey: string; res
             {resources.busy === slotKey ? 'กำลังเชื่อม…' : reference ? 'เปลี่ยนภาพ' : 'เลือกภาพ'}
           </button>
           {file && (
-            <button type="button" className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+            <button type="button" className="rounded-lg app-primary-action px-3 py-1.5 text-xs font-medium disabled:opacity-40"
               title="วิเคราะห์และบันทึกภาพอ้างอิง พร้อมตรวจพรอมป์ที่ใช้ภาพนี้" disabled={busy || updatingRef} onClick={() => updateRef.mutate()}>
               อัปเดต Ref
             </button>
@@ -279,30 +387,7 @@ export function ImageResourceSlot({ slotKey, resources }: { slotKey: string; res
               onClick={async () => { if (await resources.removeImage(slotKey)) updateRef.reset() }}>เลิกเชื่อมภาพ</button>
           )}
         </div>
-        {updateRef.isPending && (
-          <p role="status" className="flex items-center gap-2 text-xs text-blue-700">
-            <span aria-hidden="true" className="size-3 animate-spin rounded-full border-2 border-current border-r-transparent" />
-            กำลังอ่านภาพและตรวจ Video Prompt ที่ใช้ภาพนี้…
-          </p>
-        )}
-        {updateRef.isError && <p role="alert" className="text-xs text-red-700">{updateRef.error.message}</p>}
-        {updateRef.isSuccess && reference?.status === 'ready' && reference.refUpdated && (
-          <p role="status" className="text-xs text-green-700">
-            อัปเดต Ref แล้ว
-            {updated > 0 && ` · Video Prompt ใหม่ ${updated} ซีน ดูได้ในขั้น 7`}
-            {promptUpdates.length === 0 && ' · ยังไม่มี Video Prompt ที่ใช้ภาพนี้'}
-          </p>
-        )}
-        {deferred.length > 0 && <p role="status" className="text-xs text-amber-800">
-          ใช้ภาพหลักแล้ว · สร้างพรอมป์ใหม่ในขั้น 6 สำหรับ {deferred.map(update => update.sceneCode).join(', ')}
-        </p>}
-        {failed.length > 0 && (
-          <ul role="alert" className="space-y-0.5 text-xs text-amber-800">
-            {failed.map(update => (
-              <li key={update.sceneId}>{update.sceneCode} · {update.error}</li>
-            ))}
-          </ul>
-        )}
+        <ReferenceUpdateFeedback updateRef={updateRef} refUpdated={reference?.status === 'ready' && reference.refUpdated} />
       </div>
     </div>
   )

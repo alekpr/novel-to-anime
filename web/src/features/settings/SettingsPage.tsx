@@ -1,8 +1,9 @@
+import { Icon } from '../../components/Icon'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import { useState } from 'react'
 import { ThemeSwitcher } from '../../components/ThemeSwitcher'
-import api from '../../lib/api'
+import api, { postAi } from '../../lib/api'
 import { setAppearance, useAppearance } from '../../lib/appearance'
 import type { Appearance } from '../../lib/appearance'
 import { aiProviderName, appSettingsKey, useAppSettings } from '../../hooks/useAppSettings'
@@ -48,7 +49,7 @@ export function SettingsPage() {
   const llmTest = useMutation({
     mutationFn: async () => {
       try {
-        await api.post('/settings/llm/test')
+        await postAi('กำลังทดสอบการตอบของโมเดล AI', '/settings/llm/test')
       } catch (error) {
         const detail = isAxiosError<{ error?: string }>(error) ? error.response?.data?.error : undefined
         throw new Error(detail || 'ทดสอบการเชื่อมต่อ AI ไม่สำเร็จ')
@@ -57,11 +58,11 @@ export function SettingsPage() {
   })
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="max-w-2xl mx-auto p-8 space-y-6">
-        <div className="flex items-center gap-3">
-          <a href="/" className="text-blue-600 hover:underline text-sm">◀ กลับ</a>
-          <h1 className="text-xl font-semibold">Settings & Health</h1>
+    <div className="min-h-screen bg-workspace">
+      <div className="workspace-page mx-auto max-w-3xl space-y-5">
+        <div className="flex flex-wrap items-center gap-3">
+          <a href="/" className="rounded-full bg-blue-50 px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-100"><Icon name="arrowLeft" className="mr-1 size-3.5" /> กลับ</a>
+          <h1 className="text-xl font-semibold tracking-tight">Settings & Health</h1>
           <div className="ml-auto"><ThemeSwitcher /></div>
         </div>
 
@@ -81,7 +82,7 @@ export function SettingsPage() {
             <h2 className="font-medium">System Health</h2>
             <button onClick={() => refetch()} disabled={healthLoading}
               className="text-xs px-2 py-1 border rounded hover:bg-gray-50 disabled:opacity-40">
-              {healthLoading ? '…' : '↻ refresh'}
+              {healthLoading ? '…' : 'refresh'}
             </button>
           </div>
           {health && (
@@ -130,7 +131,7 @@ export function SettingsPage() {
                     {settings.llmModelOptions.map(option => <option key={option} value={option}>{option}</option>)}
                   </select>
                   <button type="submit" disabled={!modelChanged || saveModel.isPending || llmTest.isPending}
-                    className="rounded bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white disabled:opacity-40">
+                    className="rounded app-primary-action px-2.5 py-1.5 text-xs font-medium disabled:opacity-40">
                     {saveModel.isPending ? 'กำลังบันทึก…' : 'บันทึกโมเดล'}
                   </button>
                 </div>
@@ -139,7 +140,7 @@ export function SettingsPage() {
               </form>
               <div className="flex justify-between">
                 <span className="text-gray-500">LLM Key</span>
-                <span>{settings.llmKeySet ? 'ตั้งค่าแล้ว' : '❌ ไม่ได้ตั้ง'}</span>
+                <span>{settings.llmKeySet ? 'ตั้งค่าแล้ว' : 'ไม่ได้ตั้ง'}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-gray-500">Data Directory</span>
@@ -152,7 +153,7 @@ export function SettingsPage() {
                 className="rounded border px-2.5 py-1.5 hover:bg-gray-50 disabled:opacity-40">
                 {llmTest.isPending ? 'กำลังทดสอบ…' : 'ทดสอบการเชื่อมต่อ AI'}
               </button>
-              {llmTest.isSuccess && <span role="status" className="text-green-700">✔ เชื่อมต่อสำเร็จ</span>}
+              {llmTest.isSuccess && <span role="status" className="text-green-700">เชื่อมต่อสำเร็จ</span>}
               {llmTest.isError && <span role="alert" className="text-red-700">{llmTest.error.message}</span>}
             </div>
             <p className="text-xs text-gray-400 pt-1">
@@ -168,7 +169,7 @@ export function SettingsPage() {
               {runningHub.data && <RunningHubConnection settings={runningHub.data} />}
             </div>
             <button type="button" disabled={!runningHub.data} onClick={() => setShowRunningHubSetup(true)}
-              className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">
+              className="rounded-lg app-primary-action px-3 py-2 text-sm font-medium disabled:opacity-40">
               Setup RunningHub
             </button>
           </div>

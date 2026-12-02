@@ -1,5 +1,6 @@
 import { useMutation } from '@tanstack/react-query'
 import { useState } from 'react'
+import { Icon } from '../../components/Icon'
 import { MAX_REFERENCE_IMAGES } from '../../../../src/utils/videoClipInputs'
 import { DRAMA_MAX_CLIP_SECONDS, DRAMA_MIN_CLIP_SECONDS, isDramaClipDuration, shotTimeline } from '../../../../src/utils/shortDrama'
 import { wardrobeReferenceCharacterId } from '../../../../src/utils/sceneWardrobe'
@@ -26,7 +27,7 @@ async function referenceSheet(projectId: string, choices: { resourceKey: string;
   for (const [index, choice] of choices.entries()) {
     const ref = references[choice.resourceKey]
     if (!readySceneReference(ref)) {
-      throw new Error('ตรวจไฟล์และกดอัปเดต Ref ของ ' + choice.name + ' ในขั้น 5 ก่อนส่ง')
+      throw new Error('ตรวจไฟล์และกดอัปเดต Ref ของ ' + choice.name + ' ใน Bible & Ref ก่อนส่ง')
     }
     const image = await createImageBitmap(ref.file).catch(() => { throw new Error('เปิดภาพ ' + choice.name + ' ไม่สำเร็จ') })
     try {
@@ -95,19 +96,24 @@ export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mut
     mutationFn: (revisionId: string) => shotsApi.applySceneDetails(scene._id, revisionId),
     onSuccess: async () => { setDurationDraft(''); await onUpdated() },
   })
+  const saveReferences = useMutation({
+    mutationKey,
+    mutationFn: () => shotsApi.saveReferences(scene._id, checked, [...editedOutfitIds]),
+    onSuccess: onUpdated,
+  })
   const proposal = suggest.data
   const durationSec = durationDraft === '' ? undefined : Number(durationDraft)
   const validDuration = durationSec === undefined || isDramaClipDuration(durationSec)
-  const busy = disabled || suggest.isPending || save.isPending
+  const busy = disabled || suggest.isPending || save.isPending || saveReferences.isPending
   if (!open && !proposal) return null
 
   return (
     <>
       {open && (
-        <section aria-label="แก้ไขทั้งซีน" className="space-y-3 rounded border border-violet-200 p-4">
-          <label className="block space-y-1">
+        <section aria-label="แก้ไขทั้งซีน" className="space-y-5 rounded-2xl bg-white p-4 sm:p-5">
+          <label className="grid gap-2.5">
             <span className="text-sm font-medium">อยากให้ทั้งซีนออกมาอย่างไร</span>
-            <textarea className="w-full rounded border px-2 py-1.5 text-sm" rows={3} maxLength={2400}
+            <textarea className="block w-full rounded-xl border border-divider bg-gray-50 px-3 py-2 text-sm text-ink" rows={3} maxLength={2400}
               value={feedback} disabled={busy} onChange={event => setFeedback(event.target.value)}
               placeholder={'เช่น Shot1 เปิดที่หน้าประตู\nShot2 ตัดใกล้ที่มือ\nShot3 ให้ตัวละครพูดว่า “ไปกันเถอะ”'} autoFocus />
           </label>
@@ -120,8 +126,8 @@ export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mut
               <span className="text-gray-500">เว้นว่างให้ AI จัดเวลาตามคำขอ · เดิม {scene.estDurationSec} วิ</span>
             </label>
           )}
-          <fieldset disabled={busy} className="space-y-2 rounded-lg border p-3">
-            <legend className="px-1 text-sm font-medium">ภาพอ้างอิงสำหรับ AI ({checked.length}/{MAX_REFERENCE_IMAGES})</legend>
+          <fieldset disabled={busy} className="min-w-0 space-y-3">
+            <legend className="mb-3 text-sm font-semibold text-ink">ภาพอ้างอิงสำหรับ AI ({checked.length}/{MAX_REFERENCE_IMAGES})</legend>
             <button type="button" role="switch" aria-checked={showAllReferences} aria-label="แสดงภาพอ้างอิงทุก EP"
               onClick={() => setShowAllReferences(current => !current)}
               className="inline-flex items-center gap-1 rounded-lg border bg-gray-50 p-1 text-xs font-medium">
@@ -134,15 +140,15 @@ export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mut
             {resources.isLoading && <p className="text-sm text-gray-500">กำลังโหลดภาพอ้างอิง…</p>}
             {resources.loadFailed && <p role="alert" className="text-sm text-red-700">โหลดรายชื่อหรือไฟล์ภาพอ้างอิงไม่ครบ</p>}
             {!resources.isLoading && !shownReferences.length && <p className="text-sm text-gray-500">
-              {showAllReferences ? 'เพิ่มภาพอ้างอิงได้ในขั้น 2 หรือ 5' : 'ยังไม่มีรายการใน EP นี้ กด “ทั้งหมด” เพื่อดูภาพจาก EP อื่น'}
+              {showAllReferences ? 'เพิ่มภาพอ้างอิงได้ใน Bible & Ref' : 'ยังไม่มีรายการใน EP นี้ กด “ทั้งหมด” เพื่อดูภาพจาก EP อื่น'}
             </p>}
             <div className="max-h-80 space-y-3 overflow-y-auto pr-1">
               {referenceGroups.map(group => {
                 const entries = shownReferences.filter(choice => choice.role === group.role)
                 if (!entries.length) return null
-                return <section key={group.role} aria-label={group.title} className="overflow-hidden rounded-lg border bg-white">
-                  <h4 className={`border-l-4 bg-gray-50 px-3 py-2 text-sm font-semibold ${group.color}`}>{group.title} ({entries.length})</h4>
-                  <div className="grid gap-1 p-2 sm:grid-cols-2">
+                return <section key={group.role} aria-label={group.title} className="overflow-hidden rounded-xl bg-gray-50">
+                  <h4 className={`border-l-2 px-3 py-2.5 text-sm font-semibold ${group.color}`}>{group.title} ({entries.length})</h4>
+                  <div className="grid gap-1.5 p-2 @md:grid-cols-2 @2xl:grid-cols-3 @4xl:grid-cols-4">
                     {entries.map(choice => {
                       const ref = resources.references[choice.resourceKey]
                       const ready = readySceneReference(ref)
@@ -153,22 +159,24 @@ export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mut
                       const sharedWardrobe = character?.singleImageReference && lockedWardrobe.has(character._id)
                       const replacingOutfit = outfitKeys.some(key => checked.includes(key))
                       return (
-                        <div key={choice.resourceKey} className={`flex min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-sm ${selected ? 'bg-gray-50' : ''}`}>
+                        <div key={choice.resourceKey} className={`flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-sm ${selected ? 'bg-blue-50' : ''}`}>
                           <label className="contents">
-                            <input type="checkbox" className="mt-1" checked={selected}
+                            <input type="checkbox" className="size-3.5 shrink-0" checked={selected}
                               disabled={!selected && (!ready || (checked.length >= MAX_REFERENCE_IMAGES && !replacingOutfit))}
                               onChange={event => {
                                 const next = event.target.checked
                                 onReferencesChanged(toggleSceneReference(overrides, outfitKeys, choice.resourceKey, next))
                               }} />
-                            <span className="order-2 min-w-0">
-                              <span className="break-words">{choice.name}</span>
-                              {sharedWardrobe && <small className="ml-1 text-gray-500">ใช้ภาพหลักร่วมกับชุดที่บันทึกในซีน</small>}
-                              <small className="block text-gray-500">{choice.episodes.length ? choice.episodes.map(episodeLabel).join(' · ') : 'ใช้ได้ทั้งโปรเจกต์'}</small>
-                              <small className="block truncate text-gray-500" title={ready ? ref.file.name : undefined}>{ready ? ref.file.name : 'ตรวจหรืออัปเดต Ref ในขั้น 2 หรือ 5'}</small>
+                            <span className="order-2 min-w-0 leading-tight">
+                              <span className="block break-words font-medium">{choice.name}</span>
+                              <span className="mt-0.5 flex flex-wrap gap-x-1.5 gap-y-0.5 text-xs text-gray-500">
+                                <span>{choice.episodes.length ? choice.episodes.map(episodeLabel).join(' · ') : 'ทุก EP'}</span>
+                                {sharedWardrobe && <span title="ใช้ภาพหลักร่วมกับชุดที่บันทึกในซีน">ใช้ภาพหลักร่วมกัน</span>}
+                                {!ready && <span title="ตรวจหรืออัปเดต Ref ใน Bible &amp; Ref" className="text-amber-800">Ref ยังไม่พร้อม</span>}
+                              </span>
                             </span>
                           </label>
-                          <SceneReferenceThumbnail name={choice.name} reference={ref?.status === 'ready' ? ref : undefined} />
+                          <SceneReferenceThumbnail name={choice.name} reference={ref?.status === 'ready' ? ref : undefined} compact />
                         </div>
                       )
                     })}
@@ -177,25 +185,34 @@ export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mut
               })}
             </div>
           </fieldset>
-          {overrides.size > 0 && <p className="text-xs text-gray-600" role="status">รายการชุดอัปเดตตาม Ref ที่เลือก และจะบันทึกพร้อมแผนช็อต</p>}
-          <button type="button" disabled={busy || resources.isLoading || !feedback.trim() || !validDuration} onClick={() => {
-            save.reset()
-            suggest.mutate({ keys: checked, text: feedback.trim(), durationSec })
-          }}
-            className="rounded bg-violet-700 px-3 py-1.5 text-sm text-white disabled:opacity-40">
-            {suggest.isPending ? 'AI กำลังพิจารณาทั้งซีน…' : 'ให้ AI เสนอรายละเอียดทั้งซีน'}
-          </button>
+          {overrides.size > 0 && <p className="text-xs text-gray-600" role="status">ชุดของซีนจะอัปเดตตาม Ref ที่เลือกเมื่อบันทึก</p>}
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" onClick={() => saveReferences.mutate()}
+              disabled={busy || resources.isLoading || (scene.shotReferenceKeys !== undefined && overrides.size === 0)}
+              className="bg-slate-100 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-slate-200 disabled:opacity-40">
+              {saveReferences.isPending ? 'กำลังบันทึก Ref…' : 'บันทึก Ref ของคลิป'}
+            </button>
+            <button type="button" disabled={busy || resources.isLoading || !feedback.trim() || !validDuration} onClick={() => {
+              save.reset()
+              suggest.mutate({ keys: checked, text: feedback.trim(), durationSec })
+            }}
+              className="palette-action" data-tone="periwinkle">
+              {suggest.isPending ? 'AI กำลังพิจารณาทั้งซีน…' : 'ให้ AI เสนอรายละเอียดทั้งซีน'}
+            </button>
+          </div>
+          {saveReferences.isError && <p role="alert" className="text-sm text-red-700">{saveReferences.error.message}</p>}
+          {saveReferences.isSuccess && overrides.size === 0 && <p role="status" className="text-sm text-green-700">บันทึก Ref ของคลิปแล้ว</p>}
           {suggest.isError && <p role="alert" className="text-sm text-red-700">{suggest.error.message}</p>}
         </section>
       )}
       {proposal && !save.isSuccess && (
-        <section aria-label="ข้อเสนอแผนช็อตจาก AI" className="space-y-3 rounded border border-violet-200 p-4">
+        <section aria-label="ข้อเสนอแผนช็อตจาก AI" className="space-y-3 rounded-2xl bg-white p-4 sm:px-5">
           <h3 className="text-sm font-semibold">ข้อเสนอแผนช็อตจาก AI</h3>
           {proposal.note && <p role="status" className="whitespace-pre-wrap text-sm">{proposal.note}</p>}
           <p className="text-sm font-medium">แผนปัจจุบัน {shots.length} ช็อต · ข้อเสนอ {proposal.shots.length} ช็อต
             {' · '}{shotTimeline(proposal.shots).at(-1)?.end} วินาที</p>
           {proposal.shots.map(shot => (
-            <details key={shot.order} className="rounded border p-2">
+            <details key={shot.order} className="rounded-xl bg-gray-50 p-3">
               <summary className="cursor-pointer text-sm font-medium">ช็อต {shot.order} · {shot.durationSec} วินาที · {shot.action}</summary>
               <div className="mt-2 space-y-2">
                 {shot.phoneCallerLocation && <p className="text-xs">สถานที่ฝั่งคนโทร · {shot.phoneCallerLocation}</p>}
@@ -213,7 +230,8 @@ export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mut
             </details>
           ))}
           <button type="button" disabled={busy} onClick={() => save.mutate(proposal.revisionId)}
-            className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">
+            className="palette-action" data-tone="mint">
+            <Icon name="check" className="size-4" />
             {save.isPending ? 'กำลังบันทึก…' : 'บันทึกแผนช็อตทั้งซีน'}
           </button>
           {save.isError && <p role="alert" className="text-sm text-red-700">{save.error.message}</p>}

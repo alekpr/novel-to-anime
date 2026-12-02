@@ -15,7 +15,7 @@ import { Project } from "../models/Project.js";
 import { queues } from "../queues/jobRunner.js";
 import { DRAMA_MAX_CLIP_SECONDS, DRAMA_MIN_CLIP_SECONDS, DRAMA_REPLAN_MESSAGE, alignDramaShotTiming, fitsDramaScene, hasInvalidDramaScenes, isDramaClipDuration, minimumDramaShotDuration, plannedActionOnlySeconds, shotTimeline, type DramaActionBeat } from "../utils/shortDrama.js";
 import { dramaSceneTiming } from "../utils/dramaSceneTiming.js";
-import { dramaSpeechSeconds, hasSpecificActingCue, isImmediateScriptedReply, isOffscreenAudioSource, isSpokenLine, matchScriptedDramaDialogue, plannedDramaDialogue, readScriptDialogue, resolveCastName, resolveScriptedSpeaker, scriptedDramaDialogue, splitMergedDramaDialogue, type AddedDramaLine } from "../utils/dramaDialogue.js";
+import { dramaSpeechSeconds, hasScriptStoryContent, hasSpecificActingCue, isImmediateScriptedReply, isOffscreenAudioSource, isSpokenLine, matchScriptedDramaDialogue, plannedDramaDialogue, readScriptDialogue, resolveCastName, resolveScriptedSpeaker, scriptedDramaDialogue, splitMergedDramaDialogue, type AddedDramaLine } from "../utils/dramaDialogue.js";
 import { CAMERA_FRAMINGS, CAMERA_MOVEMENTS, cameraAngleFromDirection, cameraDirectionMatchesAngle, cameraMovementFromDirection, DRAMA_CAMERA_ANGLES, DRAMA_CAMERA_LABELS, distinctDramaAngles, fitPortraitFocus,
   isPortraitRatio, portraitFocusCount, type DramaCameraAngle } from "../utils/dramaCamera.js";
 import { config } from "../config/index.js";
@@ -27,6 +27,9 @@ type SceneLean = Record<string, any>;
 type EpisodeLean = Record<string, any>;
 type CharLean = Record<string, any>;
 type ScriptParagraph = { idx: number; text: string };
+type TimedDialogueTurn = Pick<AddedDramaLine, "lineTh" | "audioSource"> & {
+  idx: number; speaker: string; source: "original" | "generated"; position?: AddedDramaLine["position"];
+};
 
 function sceneScriptParagraphs(scene: SceneLean, episode: EpisodeLean): ScriptParagraph[] {
   if (scene.dramaBeat?.manualInsert) return [];
@@ -71,8 +74,8 @@ function explainShotValidation(error: LLMOutputValidationError) {
     if (path.includes("camera") || path.includes("cameraSetup")) return `${shot}ข้อมูลมุมกล้องหรือเลนส์ขาดหรือขัดกัน`;
     if (path.includes("endBlocking")) return `${shot}ขาดตำแหน่งตัวละครและพร็อพในเฟรมสุดท้าย`;
     if (path.includes("emotion")) return `${shot}ขาดอารมณ์ที่ใช้กำหนดมุมกล้อง`;
-    if (/Return only|Remove unplanned dialogue/i.test(message)) return "มีบทพูดนอกแผนจากขั้น 3";
-    if (message.includes("exceeds the 15-second clip limit")) return "บทและการกระทำตามแผนใช้เวลาเกิน 15 วินาที กรุณาแบ่งคลิปใหม่ในขั้น 3";
+    if (/Return only|Remove unplanned dialogue/i.test(message)) return "มีบทพูดนอกแผนจากขั้น Clips";
+    if (message.includes("exceeds the 15-second clip limit")) return "บทและการกระทำตามแผนใช้เวลาเกิน 15 วินาที กรุณาแบ่งคลิปใหม่ในขั้น Clips";
     if (/Your shots total|Speech needs|dialogue needs/i.test(message)) return `${shot}เวลาช็อตหรือเวลาพูดไม่พอดีกับแผนคลิป`;
     if (/requested numbered shots/i.test(message)) return "จำนวนช็อตที่ AI ส่งกลับมาไม่ตรงกับรายการที่ขอ";
     if (path.includes("dialogueChange")) return "AI ยังแยกคำกำกับภาพออกจากคำขอแก้บทพูดไม่ชัด";
@@ -372,6 +375,8 @@ At the first instant, preserve the actors' positions relative to landmarks, dist
   }] : [])) : shortDrama ? plannedDramaDialogue(scriptedLines.map(line => ({
     ...line, ...resolveScriptedSpeaker(line.speaker, approvedCast),
   })), ((scene.dramaBeat.addedDialogue ?? []) as AddedDramaLine[]).map(line => ({ ...line, speakerName: toCharacterName(line.speakerName) }))) : [];
+  const actionParagraphs = new Set(savedDialogueShots ? [] : sceneParagraphs.flatMap(({ idx, text }) =>
+    !scriptedParagraphs.has(idx) && hasScriptStoryContent(text) ? [idx] : []));
   const numberedShots = revision ? numberedRevisionShots(revision.feedback) : [];
   const countInstruction = revision?.feedback.match(/(?:จำนวน(?:ช็อต)?(?:เป็น)?|(?:ลด|เพิ่ม)เหลือ|(?:ขอ|ให้มี|เปลี่ยนเป็น|แบ่งเป็น|เหลือ|ทั้งหมด))\s*(\d+)\s*(?:ช็อต|shots?\b)/iu);
   const statedCount = countInstruction ? Number(countInstruction[1]) : undefined;
@@ -438,13 +443,15 @@ At the first instant, preserve the actors' positions relative to landmarks, dist
   if (savedDialogueShots && !requiredDialogue.length) dialoguePurpose = undefined;
   if (dialogueEdit && !exactLine) dialoguePurpose = undefined;
   const storedActionOnlyBeats = (scene.dramaBeat?.actionOnlyBeats ?? []) as DramaActionBeat[];
-  const actionOnlyBeats = savedDialogueShots ? storedActionOnlyBeats : storedActionOnlyBeats.filter(beat => !spokenOnly.has(beat.paragraph));
+  const actionOnlyBeats = savedDialogueShots || scene.dramaBeat?.adaptedTiming
+    ? storedActionOnlyBeats : storedActionOnlyBeats.filter(beat => !spokenOnly.has(beat.paragraph));
   const actionOnlySec = revision ? 0 : plannedActionOnlySeconds(actionOnlyBeats);
   const plannedSpeechSec = revision && !replacement.length && !exactLine ? 0 :
     requiredDialogue.length ? requiredSpeechSec : dialoguePurpose ? dialogueBudgetSec ?? 0 : 0;
   const minimumPlanSec = dramaSceneTiming(plannedSpeechSec, actionOnlySec).minimumSec;
   const writtenDuration = shortDrama && revision?.feedback.match(/(?:รวม(?:ทั้งหมด)?|ความยาว(?:รวม)?|เวลารวม)\s*(?:เป็น|ที่)?\s*(\d+)\s*วินาที/u);
-  const explicitDuration = revision?.durationSec ?? (writtenDuration ? Number(writtenDuration[1]) : undefined);
+  const adaptedDuration = !revision && scene.dramaBeat?.adaptedTiming ? plannedDurationSec : undefined;
+  const explicitDuration = revision?.durationSec ?? (writtenDuration ? Number(writtenDuration[1]) : adaptedDuration);
   if (explicitDuration !== undefined && !isDramaClipDuration(explicitDuration)) {
     throw new ShotGenerationError(400, "ระบุเวลารวมระหว่าง 4–15 วินาทีเต็ม");
   }
@@ -461,7 +468,7 @@ At the first instant, preserve the actors' positions relative to landmarks, dist
     throw new ShotGenerationError(409, `${scene.sceneCode} · ${requestedShotCount} ช็อตต้องใช้เวลาอย่างน้อย ${requestedShotCount * 0.5} วินาที`, true);
   }
   if (shortDrama && sceneDurationSec > DRAMA_MAX_CLIP_SECONDS) {
-    throw new ShotGenerationError(409, `${scene.sceneCode} · บทและการกระทำตามแผนต้องใช้เวลาอย่างน้อย ${sceneDurationSec} วินาที เกินเพดาน ${DRAMA_MAX_CLIP_SECONDS} วินาที กรุณาแบ่งคลิปใหม่ในขั้น 3`, true);
+    throw new ShotGenerationError(409, `${scene.sceneCode} · บทและการกระทำตามแผนต้องใช้เวลาอย่างน้อย ${sceneDurationSec} วินาที เกินเพดาน ${DRAMA_MAX_CLIP_SECONDS} วินาที กรุณาแบ่งคลิปใหม่ในขั้น Clips`, true);
   }
   const maxSpeech = (duration: number) => Math.round((duration - actionOnlySec) * 10) / 10;
   const speechAllowance = (duration: number) => revision || requiredDialogue.length
@@ -503,6 +510,7 @@ ${excludedCast.size ? `The user removed these characters from this clip. Do not 
 ${wardrobe.length ? `Use the selected or automatic Bible wardrobe for this clip. These outfits take precedence over previous clips, old notes and photos: ${toPromptNames(JSON.stringify(wardrobe))}` : ""}
 TimeOfDay: ${scene.timeOfDay ?? ""} | Existing director's mood note: ${scene.mood ?? ""} | Frame: ${aspectRatio} | ${flexibleDuration ? `Previous duration: ${plannedDurationSec}s (context)` : `Total duration: ${shortDrama ? sceneDurationSec : scene.estDurationSec ?? 30}s`}
 ${shortDrama ? `Beat: ${toPromptNames(scene.summary ?? "")}
+${scene.dramaBeat.adaptationNote ? `Story adjustment: ${toPromptNames(scene.dramaBeat.adaptationNote)}. Split into shots at distinct actions or reveals when it makes the beat clearer. Stay within the clip duration and keep immediate replies together.` : ""}
 ${insertedLocation ? `Setting from Bible: ${toPromptNames([insertedLocation.name, insertedLocation.locationBlock].filter(Boolean).join(" · "))}` : ""}
 ${continuing ? openingHandoff : scene.dramaBeat.entry ? `Start frame: ${toPromptNames(scene.dramaBeat.entry)}` : ""}
 ${scene.dramaBeat.cutFromPrevious?.cue ? `Opening cut cue (${scene.dramaBeat.cutFromPrevious.kind}): ${toPromptNames(scene.dramaBeat.cutFromPrevious.cue)}. Play this as the opening image or sound, without an extra hold.` : ""}
@@ -512,7 +520,7 @@ ${actionOnlyBeats.length ? `${revision ? "Previous action beats for context. Ret
 ${actionOnlyBeats.map(beat => `[${beat.paragraph}] ${toPromptNames(beat.action)} (~${beat.seconds}s total${beat.overlapWithDialogueSec ? `, with ${beat.overlapWithDialogueSec}s concurrent with dialogue if present` : ""})`).join("\n")}` : ""}
 ${dialoguePurpose ? `Dialogue purpose: ${toPromptNames(dialoguePurpose)}. Carry the whole exchange that advances this beat, with each speaker visible.` : ""}
 ${requiredDialogue.length ? `Dialogue in playback order. ${revision ? "Keep these lines unless the feedback calls for changing them. Use the exact supplied wording for new lines." : "Use only these lines with the full wording and approved speakers."} Use one dialogue entry per line. Lines tagged generated must keep source: "generated" for review. Give every retained or requested line enough natural speaking time within ${flexibleDuration ? "the selected runtime" : `${maxSpeech(sceneDurationSec)}s of speech`}:
-${requiredDialogue.map(({ idx, speaker, lineTh, audioSource, source }) => `[${idx}, ${source}] ${toPromptNames(speaker)}${audioSource ? ` [audioSource: ${audioSource}]` : ""}: ${toPromptNames(lineTh)} (~${dramaSpeechSeconds([{ lineTh }]).toFixed(1)}s)`).join("\n")}`
+${requiredDialogue.map((line: TimedDialogueTurn) => `[${line.idx}, ${line.source}] ${toPromptNames(line.speaker)}${line.audioSource ? ` [audioSource: ${line.audioSource}]` : ""}: ${toPromptNames(line.lineTh)} (~${dramaSpeechSeconds([line]).toFixed(1)}s)${line.position ? ` [${line.position} paragraph ${line.idx}]` : ""}`).join("\n")}`
     : dialogueEdit ? `There are no locked lines. Follow the requested edit using at most ${speechAllowance(sceneDurationSec)}s for speech.`
     : revision ? `No dialogue is saved for this clip. Add a short line only if the feedback asks for dialogue, using at most ${speechAllowance(sceneDurationSec)}s for speech.`
     : dialoguePurpose ? `The plan supplies a dialogue purpose without written lines. Write only the shortest turn needed for that purpose, within ${speechAllowance(sceneDurationSec)}s of speech. Fill the rest with planned action and reactions.` : "This clip is planned without dialogue. Keep it silent."}
@@ -574,7 +582,7 @@ ${toPromptNames(sceneText)}
 }
 \`\`\`
 
-**กฎภาษา:** camera, action, emotion, narration, sceneSummary ต้องเป็นภาษาไทย | ${shortDrama ? "tone และ actionDuringSpeech เป็นภาษาไทยเพื่อให้ทีมตรวจในขั้น 4" : "tone เป็น English"}
+**กฎภาษา:** camera, action, emotion, narration, sceneSummary ต้องเป็นภาษาไทย | ${shortDrama ? "tone และ actionDuringSpeech เป็นภาษาไทยเพื่อให้ทีมตรวจในขั้น Shots" : "tone เป็น English"}
 **Enum rules:** shotType: wide/medium/close-up/OTS/insert/POV — breakQuality: hard/soft/avoid — source: original/generated
 **Camera setup:** focalLengthMm is a numeric full-frame-equivalent focal length chosen for the shot. framing must be one of ${CAMERA_FRAMINGS.join(", ")}. Describe depthOfField in Thai by identifying what stays sharp and how soft the background should be. Leave camera-to-subject measurements out of all notes. The JSON shows example values only.
 ${shortDrama ? `**Camera movement:** Choose cameraMovementType from ${CAMERA_MOVEMENTS.join(", ")}. Match it to cameraMovement in Thai. Treat saved angles and movement as continuity context when reworking the coverage.` : ""}
@@ -651,13 +659,17 @@ Approved caller-side location names: ${JSON.stringify([...callerLocationsByName.
       ctx.addIssue({ code: "custom", path: ["shots"], message:
         `This shot allocation needs ${minimum}s and exceeds the 15-second clip limit. Keep the approved dialogue and combine compatible shots or concurrent actions.` });
     }
+    if (adaptedDuration !== undefined && minimum > adaptedDuration && minimum <= DRAMA_MAX_CLIP_SECONDS) {
+      ctx.addIssue({ code: "custom", path: ["shots"], message:
+        `Your shots total at least ${minimum}s. Fit the ${adaptedDuration}s clip by combining compatible shots or concurrent actions while keeping the full planned dialogue.` });
+    }
     validatePortraitShots(alignedShots, ctx);
     if (!alignedShots.at(-1)?.direction?.endBlocking) {
       ctx.addIssue({ code: "custom", path: ["shots", alignedShots.length - 1, "direction", "endBlocking"], message:
         "Describe the actual final frame for the next clip: positions relative to the set, distance between people, posture, eyelines and props." });
     }
     const inferred = revision && !dialogueEdit && !replacement.length ? dialogueChange : undefined;
-    let lockedDialogue = requiredDialogue;
+    let lockedDialogue: readonly TimedDialogueTurn[] = requiredDialogue;
     let permitsExtraDialogue = !!dialogueEdit || allowsDialogueAddition;
     if (inferred) {
       const evidence = replaceChar(inferred.evidence);
@@ -732,14 +744,19 @@ Approved caller-side location names: ${JSON.stringify([...callerLocationsByName.
               : expectedSource ? `Paragraph ${locked.idx} is heard with audioSource "${expectedSource}". Keep its approved speaker out of the frame.`
               : `The speaker at ${locked.idx} must remain visible. Omit audioSource for this line.` });
         }
-        const immediateReply = i > 0 && isImmediateScriptedReply(lockedDialogue[i - 1], locked);
-        const startShot = spoken[immediateReply ? matches[i - 1].end : matches[i].start].shotIndex;
-        const endShot = spoken[matches[i].end].shotIndex;
-        const interruption = alignedShots.findIndex((shot, index) =>
-          index > startShot && index < endShot && !shot.dialogue.some(line => isSpokenLine(line.lineTh)));
-        if (interruption >= 0) {
+        const checkSilentGap = (from: number, to: number, immediateReply: boolean) => {
+          const startShot = spoken[from].shotIndex;
+          const endShot = spoken[to].shotIndex;
+          const interruption = alignedShots.findIndex((shot, index) =>
+            index > startShot && index < endShot && !shot.dialogue.some(line => isSpokenLine(line.lineTh)));
+          if (interruption < 0) return;
           ctx.addIssue({ code: "custom", path: ["shots", interruption], message:
-            `There is a silent cutaway ${immediateReply ? "in the exchange leading into" : "inside the spoken line in"} paragraph ${locked.idx}. Play the action under the dialogue or after the exchange.` });
+            `There is a silent cutaway ${immediateReply ? "in the exchange leading into" : "inside the spoken line in"} paragraph ${locked.idx}. Play the action under the dialogue or after the exchange.`,
+          params: { silentCutaway: { startShot, endShot } } });
+        };
+        checkSilentGap(start, end, false);
+        if (i > 0 && isImmediateScriptedReply(lockedDialogue[i - 1], locked, actionParagraphs)) {
+          checkSilentGap(matches[i - 1].end, start, true);
         }
       }
     }

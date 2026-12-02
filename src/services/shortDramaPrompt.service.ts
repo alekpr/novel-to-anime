@@ -202,7 +202,7 @@ export async function runShortDramaPrompt(scene: DramaScene) {
   const beat = scene.dramaBeat;
   const selectedSlots = await resolveSceneShotReferences(scene.projectId, scene.shotReferenceKeys);
   if (scene.shotReferenceKeys !== undefined && !selectedSlots) {
-    throw new Error("ภาพอ้างอิงที่เลือกในขั้น 4 เปลี่ยนแล้ว กรุณาตรวจรายการอีกครั้ง");
+    throw new Error("ภาพอ้างอิงที่เลือกในขั้น Shots เปลี่ยนแล้ว กรุณาตรวจรายการอีกครั้ง");
   }
   const selected = selectedSlots?.map(slot => {
     const [kind, id] = JSON.parse(slot.resourceKey!) as [string, string];

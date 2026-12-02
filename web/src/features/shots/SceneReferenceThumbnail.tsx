@@ -2,15 +2,17 @@ import { memo, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ImageResource } from '../images/imageResourceStore'
 
-const tile = 'order-1 size-12 shrink-0 overflow-hidden rounded-md border bg-gray-50'
 const margin = 12
 
 type Props = {
   name: string
   reference?: Extract<ImageResource, { status: 'ready' }>
+  compact?: boolean
 }
 
-export const SceneReferenceThumbnail = memo(function SceneReferenceThumbnail({ name, reference }: Props) {
+export const SceneReferenceThumbnail = memo(function SceneReferenceThumbnail({ name, reference, compact }: Props) {
+  const size = compact ? 32 : 48
+  const tile = `order-1 shrink-0 overflow-hidden rounded-md border bg-gray-50 ${compact ? 'size-8' : 'size-12'}`
   const file = reference?.file
   const [src, setSrc] = useState('')
   const [position, setPosition] = useState<{ left: number; top: number; width: number; height: number }>()
@@ -63,9 +65,9 @@ export const SceneReferenceThumbnail = memo(function SceneReferenceThumbnail({ n
         onFocus={event => { if (event.currentTarget.matches(':focus-visible')) show(event.currentTarget) }}
         onBlur={() => setPosition(undefined)}
         onClick={event => show(event.currentTarget)}>
-        <img src={src} alt="" loading="lazy" decoding="async" width={48} height={48}
+        <img src={src} alt="" loading="lazy" decoding="async" width={size} height={size}
           onError={() => { setFailedSrc(src); setPosition(undefined) }}
-          className="h-full w-full object-contain" />
+          className={`h-full w-full ${compact ? 'object-cover object-top' : 'object-contain'}`} />
       </button>
       {expanded && createPortal(
         <div aria-hidden="true" style={position}
@@ -77,4 +79,5 @@ export const SceneReferenceThumbnail = memo(function SceneReferenceThumbnail({ n
     </>
   )
 // Rechecking the workspace returns a fresh File even when the attachment is unchanged.
-}, (previous, next) => previous.name === next.name && previous.reference?.revision === next.reference?.revision)
+}, (previous, next) => previous.name === next.name && previous.compact === next.compact &&
+  previous.reference?.revision === next.reference?.revision)

@@ -101,10 +101,10 @@ export async function validateSceneCameraHandoff(
   const episode = await Episode.findById(scene.episodeId, "projectId number").lean<EpisodePosition>();
   const { previous, next } = await readSceneHandoffs(scene, episode ?? undefined);
   if (opening && previous?.angle && !distinctDramaAngles(previous.angle, opening)) {
-    throw new SceneCameraHandoffError(`มุมเปิดของ ${scene.sceneCode} เหมือนหรือใกล้กับมุมปิดของ ${previous.sceneCode} กรุณาเปลี่ยนมุมกล้องของช็อตแรกในขั้น 4 แล้วอนุมัติช็อตอีกครั้ง`);
+    throw new SceneCameraHandoffError(`มุมเปิดของ ${scene.sceneCode} เหมือนหรือใกล้กับมุมปิดของ ${previous.sceneCode} กรุณาเปลี่ยนมุมกล้องของช็อตแรกในขั้น Shots แล้วอนุมัติช็อตอีกครั้ง`);
   }
   if (closing && next?.angle && !distinctDramaAngles(closing, next.angle)) {
-    throw new SceneCameraHandoffError(`มุมปิดของ ${scene.sceneCode} เหมือนหรือใกล้กับมุมเปิดของ ${next.sceneCode} กรุณาเปลี่ยนมุมกล้องของช็อตสุดท้ายในขั้น 4 แล้วอนุมัติช็อตอีกครั้ง`);
+    throw new SceneCameraHandoffError(`มุมปิดของ ${scene.sceneCode} เหมือนหรือใกล้กับมุมเปิดของ ${next.sceneCode} กรุณาเปลี่ยนมุมกล้องของช็อตสุดท้ายในขั้น Shots แล้วอนุมัติช็อตอีกครั้ง`);
   }
   return previous;
 }

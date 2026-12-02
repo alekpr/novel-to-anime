@@ -26,7 +26,7 @@ it("generates only missing clip prompts and leaves stale or manually edited prom
   expect(mocks.generate).toHaveBeenCalledExactlyOnceWith("missing", { missingOnly: true });
   expect(response.json()).toEqual({ total: 2, results: [
     { sceneCode: "EP01-S02", clipCount: 1, errors: [] },
-    { sceneCode: "EP01-S03", clipCount: 0, errors: ["อนุมัติช็อตของคลิปนี้ในขั้น 4 ก่อนสร้างพรอมป์"] },
+    { sceneCode: "EP01-S03", clipCount: 0, errors: ["อนุมัติช็อตของคลิปนี้ในขั้น Shots ก่อนสร้างพรอมป์"] },
   ] });
 });
 

@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { characterImageKey, locationImageKey, outfitImageKeys, propImageKey } from "../src/utils/imageReferenceKeys.js";
 import { MAX_REFERENCE_IMAGES } from "../src/utils/videoClipInputs.js";
-import { editedOutfitReferenceIds, sceneReferenceCatalog, sceneReferenceSelection, toggleSceneReference } from "../web/src/features/shots/sceneReferenceSelection.js";
+import { editedOutfitReferenceIds, sceneAttachedReferences, sceneReferenceCatalog, sceneReferenceSelection, toggleSceneReference } from "../web/src/features/shots/sceneReferenceSelection.js";
 import { sceneOutfit, sceneVisualCastIds, wardrobeFromReferenceEdits } from "../src/utils/sceneWardrobe.js";
 import type { Character, Clip, Location, PropObject } from "../web/src/lib/api.js";
 import type { ImageResource } from "../web/src/features/images/imageResourceStore.js";
@@ -35,6 +35,27 @@ it("checks ready visual references from the scene plan and current shots before 
   expect(sceneReferenceSelection(scene, shots, resources, new Map())).toEqual([
     plannedOutfit, locationImageKey(location._id), locationImageKey(support._id), propImageKey(prop._id),
   ]);
+});
+
+it("shows a saved reference even if the file is missing and honors an explicitly empty selection", () => {
+  const key = propImageKey(prop._id);
+  const missing = { status: "missing", name: "phone.jpg" } as const;
+  const current = { ...resources, references: { ...resources.references, [key]: missing } };
+  expect(sceneAttachedReferences({ ...scene, shotReferenceKeys: [key] }, shots, current)).toEqual({
+    automatic: false, images: [{ id: key, name: prop.name, role: "prop", reference: missing }],
+  });
+  expect(sceneAttachedReferences({ ...scene, shotReferenceKeys: [] }, shots, current)).toEqual({ automatic: false, images: [] });
+});
+
+it("uses active prompt pictures before falling back to automatic references", () => {
+  const clip = { referenceSlots: [{ index: 1, role: "location", name: location.name }] } as Clip;
+  const attached = sceneAttachedReferences({ ...scene, clips: [clip] }, shots, resources);
+  expect(attached).toEqual({ automatic: false, images: [{
+    id: locationImageKey(location._id), name: location.name, role: "location", reference: ready,
+  }] });
+  const fallback = sceneAttachedReferences({ ...scene, clips: [{ ...clip, stale: true }] }, shots, resources);
+  expect(fallback.automatic).toBe(true);
+  expect(fallback.images.map(image => image.id)).toContain(plannedOutfit);
 });
 
 it("updates the saved prompt's automatic outfit and keeps manual choices through workspace refreshes", () => {

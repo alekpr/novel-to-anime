@@ -1,11 +1,14 @@
 import type { Clip } from '../lib/api'
 import { exceedsPromptImageLimit, MAX_REFERENCE_AUDIOS, MAX_REFERENCE_IMAGES, PROMPT_IMAGE_LIMIT_MESSAGE, supportedReferenceImage } from '../../../src/utils/videoClipInputs'
 import type { EpisodeImageResources } from '../features/images/useImageResources'
+import { SceneReferenceThumbnail } from '../features/shots/SceneReferenceThumbnail'
 import { clipAudioSlots, clipImageSlots } from '../features/video/clipReferences'
 
 const roleLabel = { character: 'ตัวละคร', location: 'สถานที่', prop: 'พร็อพ', extra: 'ภาพอ้างอิงอื่น ๆ' }
 
-export function ReferenceSlots({ clip, resources }: { clip: Clip; resources: EpisodeImageResources }) {
+export function ReferenceSlots({ clip, resources, showImagePreviews }: {
+  clip: Clip; resources: EpisodeImageResources; showImagePreviews?: boolean
+}) {
   const images = clipImageSlots(clip, resources)
   const tooManyImages = exceedsPromptImageLimit(clip.videoPrompt, images.length)
   const { attached, missing, overLimit, unassigned } = clipAudioSlots(clip, resources)
@@ -23,10 +26,17 @@ export function ReferenceSlots({ clip, resources }: { clip: Clip; resources: Epi
               ? 'ยังไม่ได้แนบ' : !supportedReferenceImage(ref.file.name, ref.file.size) ? 'ไฟล์ภาพไม่รองรับ'
                 : ref.refUpdated ? 'พร้อมแนบ' : 'รออัปเดต Ref'
             return (
-              <li key={index} className="flex flex-wrap items-baseline gap-x-2">
-                <span className="font-mono">Picture {index}</span>
-                <span>{name} ({roleLabel[role]})</span>
-                <span className={status === 'พร้อมแนบ' ? 'text-green-700' : status === 'รออัปเดต Ref' ? 'text-amber-800' : 'text-slate-600'}>{status}</span>
+              <li key={index} className={showImagePreviews ? 'flex items-center gap-2' : undefined}>
+                {showImagePreviews && ref?.status === 'ready' && (
+                  <span className="flex shrink-0">
+                    <SceneReferenceThumbnail name={`Picture ${index} · ${name}`} reference={ref} compact />
+                  </span>
+                )}
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 wrap-anywhere">
+                  <span className="font-mono">Picture {index}</span>
+                  <span>{name} ({roleLabel[role]})</span>
+                  <span className={status === 'พร้อมแนบ' ? 'text-green-700' : status === 'รออัปเดต Ref' ? 'text-amber-800' : 'text-slate-600'}>{status}</span>
+                </div>
               </li>
             )
           })}

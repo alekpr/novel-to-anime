@@ -1,3 +1,4 @@
+import { Icon } from './Icon'
 import type { Job } from '../lib/api'
 
 interface Props {
@@ -17,7 +18,7 @@ export function AiLoadingBanner({ job, label = 'กำลังประมว�
       <div className="flex items-center gap-3">
         {/* spinner or checkmark */}
         {isDone ? (
-          <span className="text-green-600 text-lg shrink-0">✔</span>
+          <span className="text-green-600 text-lg shrink-0"><Icon name="check" className="size-3.5" /></span>
         ) : (
           <svg className="animate-spin h-5 w-5 text-blue-600 shrink-0" viewBox="0 0 24 24" fill="none">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />

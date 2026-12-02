@@ -1,3 +1,4 @@
+import { Icon } from '../../components/Icon'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import { useEffect, useRef, useState } from 'react'
@@ -37,7 +38,7 @@ const EP_STATUS_COLOR: Record<string, string> = {
 
 function ProjectMark({ small = false }: { small?: boolean }) {
   return (
-    <span aria-hidden="true" className={`grid shrink-0 place-items-center rounded-xl ${small ? 'size-9 bg-indigo-600 text-white' : 'size-12 bg-indigo-50 text-indigo-700'}`}>
+    <span aria-hidden="true" className={`grid shrink-0 place-items-center rounded-xl ${small ? 'size-9 app-primary-action' : 'size-12 bg-indigo-50 text-indigo-700'}`}>
       <span className="relative grid h-4 w-5 grid-cols-3 items-center gap-0.5 rounded-[3px] border-[1.5px] border-current px-0.5 before:absolute before:inset-x-0 before:top-[3px] before:border-t before:border-current">
         <span className="h-1 rounded-[1px] bg-current" />
         <span className="h-1 rounded-[1px] bg-current" />
@@ -181,7 +182,7 @@ function ProjectCard({ project, expanded, onToggle }: { project: Project; expand
   const newEpisode = `/projects/${project._id}/ep/new`
   const latest = episodes.at(-1)
   const sourceLabel = project.storySource?.mode === 'story' ? 'เรื่องเต็ม' : project.storySource?.mode === 'outline' ? 'โครงเรื่อง' : 'ใส่ตอนเอง'
-  const menuItem = 'block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-slate-50 focus-visible:bg-indigo-50'
+  const menuItem = 'block w-full rounded-full px-3 py-2 text-left text-sm hover:bg-slate-50 focus-visible:bg-indigo-50'
 
   function openAction(next: 'rename' | 'delete') {
     if (menu.current) {
@@ -192,7 +193,7 @@ function ProjectCard({ project, expanded, onToggle }: { project: Project; expand
   }
 
   return (
-    <article className="rounded-2xl border border-slate-200 bg-white shadow-[0_2px_10px_rgba(15,23,42,0.035)]">
+    <article className="rounded-2xl border border-divider bg-white">
       <div className="grid gap-3 px-4 py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-5 sm:px-6 sm:py-5">
         <div className="flex min-w-0 items-center gap-3.5">
           <ProjectMark />
@@ -221,10 +222,10 @@ function ProjectCard({ project, expanded, onToggle }: { project: Project; expand
               {latest
                 ? <button type="button" onClick={onToggle} aria-expanded={expanded}
                     className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50 px-3.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-100">
-                    {expanded ? 'ซ่อนตอน' : 'ดูตอนทั้งหมด'} <span aria-hidden="true">{expanded ? '⌃' : '⌄'}</span>
+                    {expanded ? 'ซ่อนตอน' : 'ดูตอนทั้งหมด'} <Icon name={expanded ? 'chevronUp' : 'chevronDown'} />
                   </button>
                 : <Link to={newEpisode}
-                    className="inline-flex min-h-10 items-center rounded-xl border border-indigo-100 bg-indigo-50 px-3.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-100">+ เพิ่มตอน</Link>}
+                    className="inline-flex min-h-10 items-center rounded-full border border-indigo-100 bg-indigo-50 px-3.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-100">+ เพิ่มตอน</Link>}
               <details
                 ref={menu}
                 className="relative"
@@ -240,12 +241,12 @@ function ProjectCard({ project, expanded, onToggle }: { project: Project; expand
                 }}
               >
                 <summary aria-label={`จัดการโปรเจกต์ ${project.title}`}
-                  className="grid size-10 cursor-pointer list-none place-items-center rounded-xl border border-slate-200 text-xl leading-none text-slate-700 hover:bg-slate-100 [&::-webkit-details-marker]:hidden">⋯</summary>
-                <div className="absolute right-0 z-20 mt-2 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                  className="grid size-10 cursor-pointer list-none place-items-center rounded-full border border-slate-200 text-xl leading-none text-slate-700 hover:bg-slate-100 [&::-webkit-details-marker]:hidden">⋯</summary>
+                <div className="absolute right-0 z-20 mt-2 grid w-44 gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
                   {latest && <>
                     <Link to={episodeHref(project, latest)} className={menuItem}>เปิดตอนล่าสุด</Link>
                     <Link to={newEpisode} className={menuItem}>เพิ่มตอน</Link>
-                    <div className="mx-2 my-1 border-t border-slate-100" />
+                    <div className="mx-2 border-t border-slate-100" />
                   </>}
                   <button type="button" onClick={() => openAction('rename')} className={menuItem}>เปลี่ยนชื่อโปรเจกต์</button>
                   <button type="button" onClick={() => openAction('delete')}
@@ -279,7 +280,7 @@ export function Dashboard() {
 
   return (
     <div className="min-h-screen bg-workspace text-slate-900">
-      <header className="border-b border-slate-200 bg-white">
+      <header className="app-shell-bar border-b">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3.5 sm:px-8">
           <div className="flex min-w-0 items-center gap-2.5">
             <ProjectMark small />
@@ -288,19 +289,19 @@ export function Dashboard() {
           <div className="flex shrink-0 items-center gap-2">
             <AiProviderBadge />
             <ThemeSwitcher />
-            <Link to="/settings" className="rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100">ตั้งค่า</Link>
+            <Link to="/settings" className="rounded-full px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100">ตั้งค่า</Link>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl space-y-6 px-4 py-8 sm:px-8 sm:py-11">
+      <main className="workspace-page mx-auto max-w-5xl space-y-6 sm:py-11">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">โปรเจกต์</h1>
+            <h1 className="text-3xl font-semibold tracking-tight sm:text-5xl">โปรเจกต์</h1>
             {!isLoading && !isError && projects.length > 0 && <p className="mt-1.5 text-sm text-slate-600">{projects.length} โปรเจกต์</p>}
           </div>
           <button type="button" onClick={() => setShowNew(true)}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-600 px-4 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl app-primary-action px-4 text-sm font-semibold shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2">
             <span aria-hidden="true" className="text-lg leading-none">+</span> สร้างโปรเจกต์
           </button>
         </div>

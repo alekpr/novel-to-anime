@@ -70,3 +70,31 @@ it("stays on the current tab on decline and switches only after confirmed cancel
     done();
   }
 });
+
+it("keeps clip planning and image preparation running when switching between those steps", () => {
+  const confirm = vi.fn().mockReturnValue(false);
+  vi.stubGlobal("window", { confirm, alert: vi.fn() });
+  const cancelClips = vi.fn();
+  const cancelImages = vi.fn();
+  const showImages = vi.fn();
+  const showClips = vi.fn();
+  const showShots = vi.fn();
+  const doneClips = trackAiWork({ label: "Clips", scope: "scenes", cancel: cancelClips });
+  const doneImages = trackAiWork({ label: "ภาพ Prompt", scope: "images", cancel: cancelImages });
+  try {
+    changeAiTab(showImages, ["images", "scenes"]);
+    changeAiTab(showClips, ["images", "scenes"]);
+    expect(showImages).toHaveBeenCalledOnce();
+    expect(showClips).toHaveBeenCalledOnce();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(cancelClips).not.toHaveBeenCalled();
+    expect(cancelImages).not.toHaveBeenCalled();
+
+    changeAiTab(showShots);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(showShots).not.toHaveBeenCalled();
+  } finally {
+    doneClips();
+    doneImages();
+  }
+});

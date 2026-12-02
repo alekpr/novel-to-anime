@@ -3,6 +3,7 @@ import { dramaSpeechSeconds } from "./dramaDialogue.js";
 export const DRAMA_EP_SECONDS = 60;
 export const DRAMA_MAX_CLIP_SECONDS = 15;
 export const DRAMA_MIN_CLIP_SECONDS = 4;
+export const DRAMA_EP_DURATION_TOLERANCE_SECONDS = 10;
 export const DRAMA_REPLAN_MESSAGE = "แผนนี้มีซีนที่อยู่นอกช่วง 4–15 วินาที กรุณาแบ่งฉากอัตโนมัติใหม่";
 
 const TICKS_PER_SECOND = 10;

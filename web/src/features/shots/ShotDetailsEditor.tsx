@@ -26,7 +26,7 @@ const directionFields = [
   ['endBlocking', 'ตำแหน่งตัวละครและพร็อพในเฟรมสุดท้าย'],
 ] as const
 
-const inputClass = 'w-full rounded border px-2 py-1.5 text-sm'
+const inputClass = 'block min-w-0 w-full rounded-xl border border-divider bg-gray-50 px-3 py-2 text-sm text-ink'
 
 const focalLengthPresets: ReadonlyArray<readonly [number, string]> = [
   [18, 'กว้างมาก เหมาะกับพื้นที่แคบหรือภาพเปิดที่เน้นสถานที่'],
@@ -160,7 +160,7 @@ export function ShotDetailsEditor({ shot, mutationKey, disabled, refreshShot, on
       if (!disabled && !save.isPending && !suggest.isPending && Object.keys(changes).length) save.mutate(changes)
     }}>
       <fieldset disabled={disabled || save.isPending || suggest.isPending} className="space-y-3">
-        <div className="space-y-2 rounded border border-violet-200 p-3">
+        <div className="space-y-2 rounded-xl bg-slate-100 p-3">
           <label className="block space-y-1">
             <span className="text-sm font-medium">อยากให้ช็อตนี้ออกมาอย่างไร</span>
             <textarea className={inputClass} rows={3} autoFocus value={feedback} maxLength={2400}
@@ -172,7 +172,7 @@ export function ShotDetailsEditor({ shot, mutationKey, disabled, refreshShot, on
               setSuggestionNote('')
               suggest.mutate(changes)
             }}
-            className="rounded bg-violet-700 px-3 py-1.5 text-sm text-white disabled:opacity-40">
+            className="app-primary-action px-3 py-1.5 text-sm font-medium disabled:opacity-40">
             {suggest.isPending ? 'AI กำลังพิจารณา…' : 'ให้ AI เสนอรายละเอียด'}
           </button>
           {suggestionNote && (
@@ -195,7 +195,7 @@ export function ShotDetailsEditor({ shot, mutationKey, disabled, refreshShot, on
           </select>
         </label>
         {textField(['cameraMovement', 'รายละเอียดการเคลื่อนกล้อง'])}
-        <div className="grid gap-2 sm:grid-cols-2">
+        <div className="grid gap-3 @md:grid-cols-2">
           {original.cameraAngle && (
             <label className="block min-w-0 space-y-1">
               <span className="text-xs font-medium">มุมกล้องสำหรับรอยตัด</span>
@@ -266,12 +266,12 @@ export function ShotDetailsEditor({ shot, mutationKey, disabled, refreshShot, on
           </>
         )}
         {directionFields.map(textField)}
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2 border-t border-divider/60 pt-3">
           <button type="submit" disabled={!Object.keys(changes).length}
-            className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">
+            className="rounded app-primary-action px-3 py-1.5 text-sm disabled:opacity-40">
             {save.isPending ? 'กำลังบันทึก…' : 'บันทึกรายละเอียด'}
           </button>
-          <button type="button" onClick={onCancel} className="rounded border px-3 py-1.5 text-sm">ยกเลิก</button>
+          <button type="button" onClick={onCancel} className="bg-slate-100 px-3 py-1.5 text-sm text-gray-700 hover:bg-slate-200">ยกเลิก</button>
         </div>
       </fieldset>
       {save.isError && <p role="alert" className="mt-2 text-sm text-red-700">{save.error.message}</p>}

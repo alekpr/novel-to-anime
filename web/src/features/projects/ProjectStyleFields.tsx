@@ -27,7 +27,7 @@ export function ProjectStyleFields({ value, onChange }: {
               aria-pressed={ratio === r}
               onClick={() => update("aspectRatio", r)}
               className={`px-3 py-1.5 rounded border text-sm font-mono ${
-                ratio === r ? 'bg-blue-600 text-white border-blue-600' : 'border-gray-300 hover:bg-gray-50'
+                ratio === r ? 'app-primary-action' : 'border-gray-300 hover:bg-gray-50'
               }`}>
               {r}
             </button>

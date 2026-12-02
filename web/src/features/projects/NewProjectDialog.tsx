@@ -1,6 +1,7 @@
 import { useMutation } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import { useEffect, useRef, useState } from 'react'
+import { AiWorkMinimizedButton } from '../../components/AiWorkOverlay'
 import { projectsApi } from '../../lib/api'
 import type { CreateProjectInput, Project } from '../../lib/api'
 import { NEW_PROJECT_STYLE_GUIDE } from '../../../../src/utils/projectStyle'
@@ -111,22 +112,17 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose: () => void; 
             <ProjectStyleFields value={styleGuide} onChange={setStyleGuide} />
           </fieldset>
         </fieldset>
-        {create.isPending && mode !== 'manual' && (
-          <p role="status" className="mx-5 mb-4 flex items-center gap-2 rounded-xl bg-indigo-50 px-3 py-2.5 text-sm text-indigo-800 sm:mx-7">
-            <span aria-hidden="true" className="size-4 animate-spin rounded-full border-2 border-indigo-500 border-r-transparent" />
-            {mode === 'story' ? 'AI กำลังหาจุดแบ่งต้นฉบับ…' : 'AI กำลังเขียนร่างแต่ละตอน…'}
-          </p>
-        )}
         {create.isError && (
           <p role="alert" className="mx-5 mb-4 rounded-xl bg-red-50 px-3 py-2.5 text-sm text-red-800 sm:mx-7">
             {error ?? 'สร้างโปรเจกต์ไม่สำเร็จ กรุณาลองอีกครั้ง'}
           </p>
         )}
         <div className="sticky bottom-0 flex flex-wrap justify-end gap-2 border-t border-slate-100 bg-slate-50 px-5 py-4 sm:px-7">
+          <AiWorkMinimizedButton embedded />
           <button type="button" onClick={onClose} disabled={create.isPending}
             className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium hover:bg-slate-100 disabled:opacity-50">ยกเลิก</button>
           <button type="submit" disabled={!valid || create.isPending}
-            className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
+            className="rounded-xl app-primary-action px-4 py-2.5 text-sm font-semibold disabled:opacity-50">
             {create.isPending ? 'กำลังสร้าง…' : mode === 'manual' ? 'สร้างโปรเจกต์' : 'สร้างโปรเจกต์และจัดตอน'}
           </button>
         </div>

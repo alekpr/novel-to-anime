@@ -17,9 +17,9 @@ export function plannedDramaDialogue(
   added: readonly AddedDramaLine[],
 ) {
   const inserts = (position: AddedDramaLine["position"]) => added.filter(line => line.position === position).map(line => ({
-    idx: line.paragraph, speaker: line.speakerName, lineTh: line.lineTh, audioSource: line.audioSource, source: "generated" as const,
+    idx: line.paragraph, speaker: line.speakerName, lineTh: line.lineTh, audioSource: line.audioSource, source: "generated" as const, position,
   }));
-  return [...inserts("before"), ...source.map(line => ({ ...line, source: "original" as const })), ...inserts("after")]
+  return [...inserts("before"), ...source.map(line => ({ ...line, source: "original" as const, position: undefined })), ...inserts("after")]
     .sort((a, b) => a.idx - b.idx);
 }
 
@@ -176,9 +176,15 @@ export function resolveScriptedSpeaker(label: string, approvedCast: readonly Cas
 }
 
 export function isImmediateScriptedReply(
-  previous: { idx: number; speaker: string }, next: { idx: number; speaker: string },
+  previous: { idx: number; speaker: string; position?: AddedDramaLine["position"] },
+  next: { idx: number; speaker: string; position?: AddedDramaLine["position"] },
+  actionParagraphs: ReadonlySet<number>,
 ) {
-  return next.speaker !== previous.speaker && (next.idx === previous.idx || next.idx === previous.idx + 1);
+  if (next.speaker === previous.speaker || next.idx < previous.idx || next.idx > previous.idx + 1) return false;
+  // An authored action sits between additions anchored before and after its paragraph.
+  return ![...actionParagraphs].some(idx =>
+    (idx > previous.idx || (idx === previous.idx && previous.position === "before")) &&
+    (idx < next.idx || (idx === next.idx && next.position === "after")));
 }
 
 const dialogueWords = (text: string) => text.normalize("NFC").replace(/\s+/gu, "");

@@ -21,7 +21,7 @@ function srtTime(ms: number) {
 
 function clipSubtitles(prompt: string, durationMs: number, clipCode: string) {
   if (!/<\/?d\b/i.test(prompt)) return [];
-  const invalidTiming = `อ่านเวลาบทพูดในพรอมป์ของ ${clipCode} ไม่ได้ กรุณาตรวจพรอมป์ในขั้น 6`;
+  const invalidTiming = `อ่านเวลาบทพูดในพรอมป์ของ ${clipCode} ไม่ได้ กรุณาตรวจพรอมป์ในขั้น Data Prompt`;
   const shots: { start?: number; end?: number; lines: string[] }[] = [];
   // Read dialogue and shot headings together so a line of speech cannot be mistaken for a cut.
   const tokens = /<d>((?:(?!<\/?d\b)[\s\S])*)<\/d>|<\/?d\b|^[ \t]*\[Shot[ \t]+\d+\][ \t]*(?:(?:At[ \t]+)?(\d{2,}:[0-5]\d\.\d{3})(?:[ \t]*[–—-][ \t]*(\d{2,}:[0-5]\d\.\d{3}))?)?/gim;

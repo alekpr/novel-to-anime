@@ -26,6 +26,7 @@ export function adjustBoundaryCamera(shot: LLMShotType, allowed: readonly DramaC
 const patchResult = z.object({
   patches: z.array(z.object({ index: z.number().int().nonnegative(), changes: z.record(z.unknown()) }).strict()),
 }).strict();
+const replacementShots = z.object({ shots: z.array(z.record(z.unknown())).min(1) }).strict();
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -82,6 +83,40 @@ export function planShotRepair(candidate: unknown, issues: readonly z.ZodIssue[]
   const plan = record(candidate);
   const shots: unknown = plan?.shots;
   if (!plan || !Array.isArray(shots) || !issues.length) return;
+  const gaps = issues.flatMap(issue => {
+    const gap = issue.code === "custom" ? issue.params?.silentCutaway as { startShot: number; endShot: number } | undefined : undefined;
+    return gap ? [gap] : [];
+  });
+  if (gaps.length && !context.revision) {
+    const start = Math.min(...gaps.map(gap => gap.startShot));
+    const end = Math.max(...gaps.map(gap => gap.endShot));
+    const exchange = replacementShots.safeParse({ shots: shots.slice(start, end + 1) });
+    if (exchange.success && issues.every(({ path }) => path[0] === "shots" && typeof path[1] === "number" &&
+        path[1] >= start && path[1] <= end)) {
+      const durationSec = exchange.data.shots.reduce((sum, shot) => sum + Number(shot.durationSec), 0);
+      return {
+        system: `ซ่อมเฉพาะช่วงบทสนทนาที่ส่งให้ ใช้บทพูดเดิมทุกคำ ผู้พูดและแหล่งเสียงเดิม เรียงตามเดิม ถ้าบทโต้ตอบกันทันที ให้รวมการกระทำในช็อตเงียบที่คั่นอยู่เข้ากับช็อตพูดที่เหมาะสม คงการกระทำที่มีผลต่อเรื่อง เฟรมรอยต่อ และเวลารวมของช่วงนี้ไว้ ส่ง JSON เท่านั้น\n\n${loadPrompt("vehicle-continuity.txt")}`,
+        user: JSON.stringify({
+          format: 'Return {"shots":[...]} with complete shot objects that replace only the supplied exchange. Merge an unnecessary silent shot into an adjacent speaking shot. Keep each speaking face readable and preserve cameraSetup, portraitFraming and endBlocking.',
+          durationSec,
+          frame: context.aspectRatio,
+          allowedCast: context.cast,
+          allowedOpeningAngles: start === 0 ? context.openingAngles : undefined,
+          allowedClosingAngles: end === shots.length - 1 ? context.closingAngles : undefined,
+          previousEnd: start === 0 ? context.previousCut : shotBoundary(shots[start - 1], true),
+          nextStart: end === shots.length - 1 ? context.nextCut : shotBoundary(shots[end + 1], false),
+          issues: issues.map(issue => issue.message),
+          shots: exchange.data.shots,
+        }),
+        maxTokens: Math.min(16000, 3000 + exchange.data.shots.length * 1300),
+        merge: response => {
+          const { shots: replacement } = replacementShots.parse(response);
+          const updated = [...shots.slice(0, start), ...replacement, ...shots.slice(end + 1)];
+          return { ...plan, shots: updated.map((shot, index) => ({ ...record(shot), order: index + 1 })) };
+        },
+      };
+    }
+  }
   const targets = new Map<number, { fields: Set<string>; errors: string[] }>();
   for (const { path, message } of issues) {
     const [root, index, ...field] = path;

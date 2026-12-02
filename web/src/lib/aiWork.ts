@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 
-type AiWork = { label: string; cancel: () => Promise<void> }
+export type AiWorkScope = 'scenes' | 'images'
+export type AiWork = { label: string; cancel: () => Promise<void>; scope?: AiWorkScope }
 let active: AiWork[] = []
 const listeners = new Set<() => void>()
 
@@ -33,7 +34,8 @@ export async function confirmAiCancellation(work: AiWork[], navigate?: () => voi
   }
 }
 
-export function changeAiTab(navigate: () => void) {
-  if (active.length) void confirmAiCancellation(active, navigate)
+export function changeAiTab(navigate: () => void, keepWorking: readonly AiWorkScope[] = []) {
+  const work = active.filter(item => !item.scope || !keepWorking.includes(item.scope))
+  if (work.length) void confirmAiCancellation(work, navigate)
   else navigate()
 }

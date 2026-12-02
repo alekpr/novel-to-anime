@@ -1,18 +1,27 @@
+import { CharacterCardGallery } from '../images/CharacterCardGallery'
+import { Icon } from '../../components/Icon'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { isAxiosError } from 'axios'
 import { AiLoadingBanner } from '../../components/AiLoadingBanner'
 import { changeAiTab } from '../../lib/aiWork'
+import { CardTextField } from '../../components/CardTextField'
+import { ResourceCardDetails, ResourceCardTitle, useResourceCardTrigger } from '../../components/ResourceCardDetails'
 import { BadgeSource } from '../../components/BadgeSource'
 import { JobProgressPanel } from '../../components/JobProgressPanel'
 import { useJobProgress } from '../../hooks/useJobProgress'
 import { charactersApi, createBibleEntry, episodesApi, factionsApi, isActiveJob, locationsApi, propsApi } from '../../lib/api'
 import type { Character, Faction, Location, NewBibleEntry, NewCharacterOutfit, PropObject } from '../../lib/api'
 import type { EpisodeStatusResult } from '../../hooks/useEpisodeStatus'
-import { ImageResourceSlot, ImageWorkspaceControls } from '../images/ImageResourceControls'
+import { ImageResourceSlot, ImageWorkspaceControls, ReferenceCardCover, RefStatusBadges, RefTabWarnings } from '../images/ImageResourceControls'
+import { CharacterImagePrompt, characterImagePromptText, characterPromptAppearance, PromptBlock } from '../images/PromptBlock'
+import { ImageCardActions } from '../images/ImageCardActions'
+import { CharacterAudioDetails } from '../images/CharacterAudioDetails'
 import { EpisodeScopeToggle } from '../../components/EpisodeScopeToggle'
-import { characterImageKey, locationImageKey, outfitImageKeys, propImageKey, type EpisodeImageResources } from '../images/useImageResources'
+import { locationImageKey, propImageKey, type EpisodeImageResources } from '../images/useImageResources'
+import { locationReferenceSheet, propReferenceSheet } from '../../../../src/templates/referenceSheet'
 import { characterReferenceKeys } from '../../../../src/utils/imageReferenceKeys'
+import { MAX_REFERENCE_IMAGES } from '../../../../src/utils/videoClipInputs'
 import { AddBibleEntry } from './AddBibleEntry'
 import { AddCharacterOutfit } from './AddCharacterOutfit'
 import { MergeCharacterForm } from './MergeCharacterForm'
@@ -27,130 +36,36 @@ interface Props {
   onDone: () => void
 }
 
-function EditableField({ label, value, onSave }: { label: string; value: string; onSave: (v: string) => Promise<unknown> }) {
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(value)
-  const [saved, setSaved] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-  const dirty = draft !== value
-
-  async function save() {
-    setError('')
-    setSaving(true)
-    try {
-      await onSave(draft)
-      setEditing(false)
-      setSaved(true)
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'บันทึกไม่สำเร็จ กรุณาลองอีกครั้ง')
-    } finally {
-      setSaving(false)
-    }
-  }
-
+function BibleCardStatus({ status, needsReview }: { status: Character['status']; needsReview?: boolean }) {
+  const approved = status === 'approved'
+  const color = needsReview ? 'bg-orange-100 text-orange-700'
+    : approved ? 'bg-green-50 text-green-700' : 'bg-gray-100 text-gray-600'
   return (
-    <div className="flex w-full min-w-0 gap-2 items-start">
-      <span className="text-gray-400 w-24 shrink-0 text-sm">{label}</span>
-      {editing ? (
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex flex-wrap gap-1">
-            <input aria-label={label} value={draft} disabled={saving} onChange={e => setDraft(e.target.value)}
-              className="min-w-0 flex-1 text-sm border rounded px-2 py-0.5" autoFocus />
-            <button type="button" onClick={() => void save()} disabled={!dirty || saving}
-              className="text-xs px-2 py-1 bg-blue-600 text-white rounded">{saving ? 'กำลังบันทึก…' : 'บันทึก'}</button>
-            <button type="button" disabled={saving} onClick={() => { setDraft(value); setEditing(false) }}
-              className="text-xs px-2 py-1 border rounded">ยกเลิก</button>
-          </div>
-          {dirty && !saving && <p role="status" className="text-xs text-amber-800">ยังไม่ได้บันทึก</p>}
-          {error && <p role="alert" className="text-xs text-red-700">{error}</p>}
-        </div>
-      ) : (
-        <div className="flex-1 flex gap-1 items-center group">
-          <span className="text-sm">{value || <span className="text-gray-300">—</span>}</span>
-          {saved && <span role="status" className="shrink-0 text-xs text-green-700">บันทึกแล้ว</span>}
-          <button type="button" aria-label={`แก้ ${label}`} onClick={() => { setDraft(value); setSaved(false); setError(''); setEditing(true) }}
-            className="text-xs text-gray-300 hover:text-gray-500 opacity-0 group-hover:opacity-100 ml-1">แก้</button>
-        </div>
-      )}
-    </div>
+    <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${color}`}>
+      {needsReview ? 'ต้องตรวจ' : approved ? 'อนุมัติแล้ว' : 'ร่าง'}
+    </span>
   )
 }
 
-function AudioRefButton({ char, onDone }: { char: Character; onDone: () => void }) {
-  const inputRef = useRef<HTMLInputElement>(null)
-  const [uploading, setUploading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const qc = useQueryClient()
-  const hasAudio = !!char.voice?.audioReference
-
-  async function handleFile(file: File) {
-    setUploading(true); setError(null)
-    try {
-      await charactersApi.uploadAudio(char._id, file)
-      await qc.invalidateQueries({ queryKey: ['characters'] })
-      onDone()
-    } catch (e: any) {
-      setError(e?.response?.data?.error ?? 'อัปโหลดไม่สำเร็จ')
-    } finally { setUploading(false) }
-  }
-
-  async function handleDelete() {
-    if (!confirm(`ลบไฟล์เสียงอ้างอิงของ "${char.name}"?`)) return
-    setUploading(true); setError(null)
-    try {
-      await charactersApi.deleteAudio(char._id)
-      await qc.invalidateQueries({ queryKey: ['characters'] })
-    } catch (e: any) {
-      setError(e?.response?.data?.error ?? 'ลบไม่สำเร็จ')
-    } finally { setUploading(false) }
-  }
-
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <input ref={inputRef} type="file" accept=".mp3,.wav,.m4a,.aac,.ogg,.flac" className="hidden"
-        onChange={e => { const f = e.target.files?.[0]; if (f) handleFile(f); e.target.value = '' }} />
-      {hasAudio ? (
-        <>
-          <span className="flex items-center gap-1 text-xs text-green-700 bg-green-50 border border-green-200 rounded px-2 py-1">
-            🎙 Audio ref พร้อม
-          </span>
-          <button type="button" onClick={() => inputRef.current?.click()} disabled={uploading}
-            className="text-xs px-2 py-1 border rounded hover:bg-gray-50 disabled:opacity-40">
-            {uploading ? 'กำลังอัปโหลด…' : '↑ เปลี่ยนไฟล์'}
-          </button>
-          <button type="button" onClick={handleDelete} disabled={uploading}
-            className="text-xs px-2 py-1 text-red-500 border border-red-200 rounded hover:bg-red-50 disabled:opacity-40">✕</button>
-        </>
-      ) : (
-        <button type="button" onClick={() => inputRef.current?.click()} disabled={uploading}
-          className="text-xs px-2 py-1 border border-dashed border-gray-300 rounded hover:bg-gray-50 disabled:opacity-40 text-gray-500">
-          {uploading ? 'กำลังอัปโหลด…' : '🎙 Upload Audio Ref'}
-        </button>
-      )}
-      {error && <span className="text-xs text-red-600">{error}</span>}
-    </div>
-  )
-}
-
-function CharCard({ char, onApprove, onUpdate, onAddOutfit, onDelete, onMerge, onRegenerate, onReset, onFixUnknown, onAudioDone, currentEp, inCurrentEp, showAll, resources }: {
+function CharCard({ char, onApprove, onUpdate, onAddOutfit, onDelete, onMerge, onRegenerate, onReset, onFixUnknown, onRefresh, currentEp, inCurrentEp, showAll, resources }: {
   char: Character
   onApprove: () => void
   onUpdate: (data: Partial<Character>) => Promise<unknown>
   onAddOutfit: (outfit: NewCharacterOutfit) => Promise<unknown>
   onDelete: () => void
   onMerge?: () => void
-  onRegenerate: () => void
-  onReset: () => void
-  onFixUnknown: () => void
-  onAudioDone: () => void
+  onRegenerate: () => Promise<unknown>
+  onReset: () => Promise<unknown>
+  onFixUnknown: () => Promise<unknown>
+  onRefresh: () => Promise<unknown>
   currentEp: number
   inCurrentEp: boolean
   showAll?: boolean
   resources: EpisodeImageResources
 }) {
-  const [open, setOpen] = useState(char.status !== 'approved')
+  const { triggerRef, coverAction } = useResourceCardTrigger(char.name)
   const [regenLoading, setRegenLoading] = useState(false)
+  const [regenError, setRegenError] = useState('')
   const [addingOutfit, setAddingOutfit] = useState(false)
   const [savedOutfit, setSavedOutfit] = useState('')
   const inferred = char.appearance?.inferredFields ?? []
@@ -158,96 +73,124 @@ function CharCard({ char, onApprove, onUpdate, onAddOutfit, onDelete, onMerge, o
   const appearanceEpisodes = [...new Set([...(char.episodes ?? []), ...(inCurrentEp && currentEp ? [currentEp] : [])])]
   const hasUnknown = char.appearance && Object.entries(char.appearance)
     .some(([k, v]) => k !== 'inferredFields' && String(v).toLowerCase() === 'unknown')
-  // outfit ที่เพิ่งเข้ามาใน EP นี้ = usedInScenes ว่าง (ยังไม่ได้ assign) หรือดูจาก episodes
+  const missingPrompts = outfits.filter(outfit => !outfit.outfitPrompt || !outfit.outfitSheetPrompt).length
+  const generateOutfits = useMutation({ mutationFn: () => charactersApi.generateOutfitPrompts(char._id), onSuccess: onRefresh })
 
+  async function runAppearanceAction(action: () => Promise<unknown>) {
+    setRegenError('')
+    setRegenLoading(true)
+    try {
+      await action()
+    } catch (error) {
+      setRegenError(isAxiosError<{ error?: string }>(error) && error.response?.data?.error || 'อัปเดตรูปลักษณ์ไม่สำเร็จ กรุณาลองอีกครั้ง')
+    } finally {
+      setRegenLoading(false)
+    }
+  }
 
   return (
-    <div className={`border rounded-lg overflow-hidden ${char.status === 'approved' ? 'border-green-300' : char.needsReview ? 'border-orange-400' : ''}`}>
-      <div className="flex justify-between items-center px-4 py-3 bg-white">
-        <button onClick={() => setOpen(o => !o)} className="flex items-center gap-2 flex-1 text-left">
-          <span className="font-semibold">{char.name}</span>
-          {char.aliases.length > 0 && <span className="text-xs text-gray-400">({char.aliases.join(', ')})</span>}
-          <span className={`text-xs px-1.5 py-0.5 rounded ${char.role === 'main' ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600'}`}>
-            {char.role}
-          </span>
-          {char.needsReview && <span className="text-xs bg-orange-100 text-orange-700 px-1.5 py-0.5 rounded">⚠ ต้องตรวจ</span>}
-          {showAll && appearanceEpisodes.length > 0 && (
-            <span className="text-xs bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded">
-              EP {appearanceEpisodes.sort((a, b) => a - b).join(', ')}
-            </span>
-          )}
-          {outfits.length > 0 && <span className="text-xs bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded">{outfits.length} ชุด</span>}
-          <span className="text-gray-300 text-xs ml-1">{open ? '▲' : '▼'}</span>
-        </button>
-        {char.status === 'approved'
-          ? <span className="text-green-600 text-sm shrink-0">✔ อนุมัติแล้ว</span>
-          : <div className="flex gap-1 shrink-0">
-              <button onClick={onApprove} className="text-sm px-3 py-1 bg-green-600 text-white rounded hover:bg-green-700">อนุมัติ</button>
-              <button onClick={() => { if (confirm(`ลบ "${char.name}" ออกจาก Bible?`)) onDelete() }}
-                className="text-sm px-2 py-1 text-red-500 border border-red-200 rounded hover:bg-red-50">✕</button>
+    <div className="resource-card">
+      <CharacterCardGallery char={char} resources={resources}
+        action={{ ...coverAction, allowEmpty: true }}
+        renderActions={(slotKey, outfitIndex) => {
+          const label = outfitIndex === undefined ? char.name
+            : `${char.name} · ${outfits[outfitIndex]?.name || `ชุดที่ ${outfitIndex + 1}`}`
+          return <ImageCardActions key={slotKey} label={label} prompt={characterImagePromptText(char, outfitIndex)}
+            slotKey={slotKey} resources={resources} />
+        }}>
+        {slotKey => (
+          <div className="resource-card-header">
+            <div className="resource-card-heading">
+              <ResourceCardTitle name={char.name} status={<BibleCardStatus status={char.status} needsReview={char.needsReview} />} />
+              <RefStatusBadges slotKeys={[slotKey]} resources={resources} compact />
+              {char.aliases.length > 0 && <span className="text-xs text-gray-400">({char.aliases.join(', ')})</span>}
+              <span className={`text-xs px-1.5 py-0.5 rounded ${char.role === 'main' ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600'}`}>
+                {char.role}
+              </span>
+              {showAll && appearanceEpisodes.length > 0 && (
+                <span className="text-xs bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded">
+                  EP {appearanceEpisodes.sort((a, b) => a - b).join(', ')}
+                </span>
+              )}
+              {outfits.length === 1 && <span className="text-xs bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded">1 ชุด</span>}
+              {missingPrompts > 0 && <span className="text-xs text-orange-700">{missingPrompts} ชุดไม่มี Prompt</span>}
             </div>
-        }
-        {onMerge && <button type="button" onClick={onMerge} aria-label={`Merge ${char.name}`}
-          className="ml-2 shrink-0 rounded border border-blue-300 px-2 py-1 text-xs text-blue-700">Merge</button>}
-      </div>
-
-      {open && (
-        <div className="px-4 pb-4 pt-2 border-t bg-gray-50 space-y-3">
+          </div>
+        )}
+      </CharacterCardGallery>
+      <ResourceCardDetails name={char.name} triggerRef={triggerRef} hideTrigger actions={char.status !== 'approved' && (
+        <div className="flex gap-1 shrink-0">
+          <button onClick={onApprove} className="text-sm px-3 py-1 bg-green-600 text-white rounded hover:bg-green-700">อนุมัติ</button>
+          <button aria-label="ลบ" onClick={() => { if (confirm(`ลบ "${char.name}" ออกจาก Bible?`)) onDelete() }}
+            className="text-sm px-2 py-1 text-red-500 border border-red-200 rounded hover:bg-red-50"><Icon name="close" /></button>
+        </div>
+      )}>
+        <div className="space-y-3">
+          {(char.singleImageReference || !outfits.length) && <CharacterImagePrompt char={char} resources={resources} />}
           {/* Appearance fields */}
           <div className="space-y-2">
             {char.appearance && Object.entries(char.appearance)
               .filter(([k]) => k !== 'inferredFields')
               .map(([k, v]) => (
-                <div key={k} className="flex gap-2 items-center">
-                  <EditableField
-                    label={k}
-                    value={String(v ?? '')}
-                    onSave={(val) => onUpdate({ appearance: { ...char.appearance, [k]: val } as any })}
-                  />
-                  {inferred.includes(k) && <BadgeSource label="" type="inferred" />}
-                </div>
+                <CardTextField key={k}
+                  label={k}
+                  value={String(v ?? '')}
+                  actions={inferred.includes(k) && <BadgeSource label="" type="inferred" />}
+                  onSave={(val) => onUpdate({ appearance: { ...char.appearance, [k]: val } })}
+                />
               ))
             }
           </div>
 
           {/* Regenerate buttons */}
           <div className="flex gap-2 pt-1 flex-wrap">
+            {onMerge && <form method="dialog" onSubmit={onMerge}>
+              <button type="submit" className="text-xs px-2 py-1 border rounded hover:bg-gray-100">Merge ตัวละคร</button>
+            </form>}
             {hasUnknown && (
               <button
-                onClick={async () => { setRegenLoading(true); await onFixUnknown(); setRegenLoading(false) }}
+                onClick={() => void runAppearanceAction(onFixUnknown)}
                 disabled={regenLoading}
                 className="text-xs px-2 py-1 border border-orange-300 text-orange-600 rounded hover:bg-orange-50 disabled:opacity-40"
               >
-                🧹 ล้าง unknown
+                ล้าง unknown
               </button>
             )}
             <button
-              onClick={async () => { setRegenLoading(true); await onReset(); setRegenLoading(false) }}
+              onClick={() => void runAppearanceAction(onReset)}
               disabled={regenLoading}
               className="text-xs px-2 py-1 border rounded hover:bg-gray-100 disabled:opacity-40"
               title="สร้าง appearanceBlock ใหม่จากข้อมูล appearance ที่มีอยู่ (ยึดนิยายต้นฉบับ)"
             >
-              🔄 Reset จากต้นฉบับ
+              Reset จากต้นฉบับ
             </button>
             <button
-              onClick={async () => { setRegenLoading(true); await onRegenerate(); setRegenLoading(false) }}
+              onClick={() => void runAppearanceAction(onRegenerate)}
               disabled={regenLoading}
               className="text-xs px-2 py-1 border rounded hover:bg-gray-100 disabled:opacity-40"
               title="ให้ AI สร้าง appearance ใหม่ให้แตกต่างจากตัวละครอื่น"
             >
-              ✨ Regenerate (AI)
+              Regenerate (AI)
             </button>
             {regenLoading && <span className="text-xs text-gray-400 self-center">กำลังสร้าง…</span>}
           </div>
+          {regenError && <p role="alert" className="text-xs text-red-700">{regenError}</p>}
+          <PromptBlock label="Appearance Block (ไม่รวมชุด)" text={characterPromptAppearance(char)}
+            onSave={appearanceBlock => onUpdate({ appearanceBlock })} />
 
           {/* Outfits */}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-medium text-gray-500">ชุดแต่งกาย</span>
+              {missingPrompts > 0 && <button type="button" disabled={generateOutfits.isPending} onClick={() => generateOutfits.mutate()}
+                className="rounded border px-3 py-1.5 text-xs font-medium disabled:opacity-40">
+                {generateOutfits.isPending ? 'กำลังสร้าง…' : 'สร้าง Outfit Prompts'}
+              </button>}
               <button type="button" aria-expanded={addingOutfit} disabled={addingOutfit}
                 className="rounded bg-purple-700 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 onClick={() => { setSavedOutfit(''); setAddingOutfit(true) }}>+ เพิ่มชุด</button>
             </div>
+            {generateOutfits.isError && <p role="alert" className="text-xs text-red-700">สร้าง Outfit Prompts ไม่สำเร็จ</p>}
             {addingOutfit && <AddCharacterOutfit characterName={char.name} onClose={() => setAddingOutfit(false)}
               onSave={async outfit => {
                 await onAddOutfit(outfit)
@@ -262,31 +205,18 @@ function CharCard({ char, onApprove, onUpdate, onAddOutfit, onDelete, onMerge, o
                     <span className="font-medium">{o.name}</span>
                     {isNew && <span className="text-xs bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded">ใหม่ EP{currentEp}</span>}
                   </div>
+                  {!char.singleImageReference && <CharacterImagePrompt char={char} resources={resources} outfitIndex={i} />}
                   <div className="text-gray-500 text-xs mt-0.5">{o.description}</div>
+                  <PromptBlock label="Outfit Prompt (video/scene)"
+                    text={[!char.singleImageReference && o.referenceAppearance, o.outfitPrompt].filter(Boolean).join('\n')} highlight={isNew} />
                 </div>
               )
             })}
           </div>
 
-          {/* Voice Prompt */}
-          {char.voice?.voicePrompt && (
-            <div className="text-xs text-gray-500 bg-white border rounded p-2">
-              <span className="font-medium text-gray-400 block mb-1">Voice Prompt</span>
-              {char.voice.voicePrompt}
-            </div>
-          )}
-
-          {/* Audio Reference */}
-          <AudioRefButton char={char} onDone={onAudioDone} />
-          <details>
-            <summary className="cursor-pointer text-sm font-medium">ภาพอ้างอิงตัวละคร</summary>
-            {char.singleImageReference ? <ImageResourceSlot slotKey={characterReferenceKeys(char)[0]} resources={resources} />
-              : outfits.length ? outfitImageKeys(char).map((key, i) => <div key={key} className="mt-2">
-              <span className="text-xs">{outfits[i].name}</span><ImageResourceSlot slotKey={key} resources={resources} />
-            </div>) : <ImageResourceSlot slotKey={characterImageKey(char._id)} resources={resources} />}
-          </details>
+          <CharacterAudioDetails char={char} onRefresh={onRefresh} />
         </div>
-      )}
+      </ResourceCardDetails>
     </div>
   )
 }
@@ -298,7 +228,9 @@ function PropCard({ prop, onApprove, onUpdate, onDelete, resources }: {
   onDelete: () => void
   resources: EpisodeImageResources
 }) {
-  const [open, setOpen] = useState(prop.status !== 'approved')
+  const { triggerRef, coverAction } = useResourceCardTrigger(prop.name)
+  const slotKey = propImageKey(prop._id)
+  const prompt = prop.referenceOnly ? prop.visualPrompt ?? '' : propReferenceSheet(prop.name, prop.visualPrompt)
   const categoryColors: Record<string, string> = {
     weapon: 'bg-red-100 text-red-700',
     artifact: 'bg-purple-100 text-purple-700',
@@ -311,67 +243,83 @@ function PropCard({ prop, onApprove, onUpdate, onDelete, resources }: {
     other: 'bg-gray-100 text-gray-600',
   }
   return (
-    <div className={`border rounded-lg overflow-hidden ${prop.status === 'approved' ? 'border-green-300' : ''}`}>
-      <div className="flex justify-between items-center px-4 py-3 bg-white">
-        <button onClick={() => setOpen(o => !o)} className="flex items-center gap-2 flex-1 text-left">
-          <span className="font-semibold">{prop.name}</span>
+    <div className="resource-card">
+      <ReferenceCardCover slotKeys={[slotKey]} resources={resources} action={{ ...coverAction, allowEmpty: true }} />
+      <div className="resource-card-header">
+        <div className="resource-card-heading">
+          <ResourceCardTitle name={prop.name} status={<BibleCardStatus status={prop.status} />} />
+          <RefStatusBadges slotKeys={[slotKey]} resources={resources} compact />
           {prop.aliases.length > 0 && <span className="text-xs text-gray-400">({prop.aliases.join(', ')})</span>}
           {!prop.referenceOnly && <span className={`text-xs px-1.5 py-0.5 rounded ${categoryColors[prop.category] ?? categoryColors.other}`}>{prop.category}</span>}
-          {prop.episodes.length > 0 && <span className="text-xs text-gray-400">EP {prop.episodes.sort((a,b)=>a-b).join(', ')}</span>}
-          <span className="text-gray-300 text-xs ml-1">{open ? '▲' : '▼'}</span>
-        </button>
-        {prop.status === 'approved'
-          ? <span className="text-green-600 text-sm shrink-0">✔ อนุมัติแล้ว</span>
-          : <div className="flex gap-1 shrink-0">
-              <button onClick={onApprove} className="text-sm px-3 py-1 bg-green-600 text-white rounded hover:bg-green-700">อนุมัติ</button>
-              <button onClick={() => { if (confirm(`ลบ "${prop.name}"?`)) onDelete() }}
-                className="text-sm px-2 py-1 text-red-500 border border-red-200 rounded hover:bg-red-50">✕</button>
-            </div>
-        }
-      </div>
-      {open && (
-        <div className="px-4 pb-4 pt-2 border-t bg-gray-50 space-y-2">
-          <EditableField label={prop.referenceOnly ? 'ใช้ภาพอ้างอิง' : 'คำอธิบาย'} value={prop.description} onSave={v => onUpdate({ description: v })} />
-          <EditableField label="รายละเอียดภาพ" value={prop.visualPrompt} onSave={v => onUpdate({ visualPrompt: v })} />
-          {!prop.referenceOnly && <EditableField label="บทบาทในเรื่อง" value={prop.significance} onSave={v => onUpdate({ significance: v })} />}
-          <ImageResourceSlot slotKey={propImageKey(prop._id)} resources={resources} />
+          {prop.episodes?.length > 0 && <span className="text-xs text-gray-400">EP {[...prop.episodes].sort((a, b) => a - b).join(', ')}</span>}
         </div>
-      )}
+      </div>
+      <ImageCardActions label={prop.name} prompt={prompt} slotKey={slotKey} resources={resources} />
+      <ResourceCardDetails name={prop.name} triggerRef={triggerRef} hideTrigger actions={prop.status !== 'approved' && (
+        <div className="flex shrink-0 gap-1">
+          <button onClick={onApprove} className="text-sm px-3 py-1 bg-green-600 text-white rounded hover:bg-green-700">อนุมัติ</button>
+          <button aria-label="ลบ" onClick={() => { if (confirm(`ลบ "${prop.name}"?`)) onDelete() }}
+            className="text-sm px-2 py-1 text-red-500 border border-red-200 rounded hover:bg-red-50"><Icon name="close" /></button>
+        </div>
+      )}>
+        <div className="space-y-2">
+          {!prop.referenceOnly && <PromptBlock label="Prop Reference 2×2" text={prompt} reference={{ slotKey, resources }} />}
+          <CardTextField label={prop.referenceOnly ? 'ใช้ภาพอ้างอิง' : 'คำอธิบาย'} value={prop.description} onSave={v => onUpdate({ description: v })} />
+          <CardTextField label="รายละเอียดภาพ" value={prop.visualPrompt} onSave={v => onUpdate({ visualPrompt: v })} />
+          {!prop.referenceOnly && <CardTextField label="บทบาทในเรื่อง" value={prop.significance} onSave={v => onUpdate({ significance: v })} />}
+          {prop.referenceOnly && <ImageResourceSlot slotKey={slotKey} resources={resources} staticCover />}
+        </div>
+      </ResourceCardDetails>
     </div>
   )
 }
 
-function LocCard({ loc, onApprove, onUpdate, resources }: {
+function LocCard({ loc, onApprove, onUpdate, resources, onRefresh }: {
   loc: Location
   onApprove: () => void
   onUpdate: (data: Partial<Location>) => Promise<unknown>
   resources: EpisodeImageResources
+  onRefresh: () => Promise<unknown>
 }) {
-  const [open, setOpen] = useState(loc.status !== 'approved')
+  const { triggerRef, coverAction } = useResourceCardTrigger(loc.name)
+  const slotKey = locationImageKey(loc._id)
+  const prompt = locationReferenceSheet(loc.name, loc.locationBlock || loc.description || loc.masterPrompt || '')
+  const regenPrompts = useMutation({ mutationFn: () => locationsApi.regeneratePrompts(loc._id), onSuccess: onRefresh })
+  const resetPrompts = useMutation({ mutationFn: () => locationsApi.resetPrompts(loc._id), onSuccess: onRefresh })
   return (
-    <div className={`border rounded-lg overflow-hidden ${loc.status === 'approved' ? 'border-green-300' : ''}`}>
-      <div className="flex justify-between items-center px-4 py-3 bg-white">
-        <button onClick={() => setOpen(o => !o)} className="flex items-center gap-2 flex-1 text-left">
-          <span className="font-semibold">{loc.name}</span>
+    <div className="resource-card">
+      <ReferenceCardCover slotKeys={[slotKey]} resources={resources} action={{ ...coverAction, allowEmpty: true }} />
+      <div className="resource-card-header">
+        <div className="resource-card-heading">
+          <ResourceCardTitle name={loc.name} status={<BibleCardStatus status={loc.status} />} />
+          <RefStatusBadges slotKeys={[slotKey]} resources={resources} compact />
           <span className="text-xs text-gray-400">{loc.type}</span>
-          <span className="text-gray-300 text-xs ml-1">{open ? '▲' : '▼'}</span>
-        </button>
-        {loc.status === 'approved'
-          ? <span className="text-green-600 text-sm shrink-0">✔ อนุมัติแล้ว</span>
-          : <button onClick={onApprove} className="text-sm px-3 py-1 bg-green-600 text-white rounded hover:bg-green-700 shrink-0">อนุมัติ</button>
-        }
-      </div>
-      {open && (
-        <div className="px-4 pb-4 pt-2 border-t bg-gray-50 space-y-2">
-          <EditableField label="description" value={loc.description ?? ''} onSave={v => onUpdate({ description: v })} />
-          <ImageResourceSlot slotKey={locationImageKey(loc._id)} resources={resources} />
         </div>
-      )}
+      </div>
+      <ImageCardActions label={loc.name} prompt={prompt} slotKey={slotKey} resources={resources} />
+      <ResourceCardDetails name={loc.name} triggerRef={triggerRef} hideTrigger actions={loc.status !== 'approved' && (
+        <button onClick={onApprove} className="text-sm px-3 py-1 bg-green-600 text-white rounded hover:bg-green-700 shrink-0">อนุมัติ</button>
+      )}>
+        <div className="space-y-2">
+          <PromptBlock label="Location Reference 2×2" text={prompt} reference={{ slotKey, resources }} />
+          <CardTextField label="คำอธิบายสถานที่" value={loc.description ?? ''} onSave={v => onUpdate({ description: v })} />
+          <PromptBlock label="Location Block (ใส่ใน Video Prompt)" text={loc.locationBlock ?? ''}
+            onSave={locationBlock => onUpdate({ locationBlock })} />
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={resetPrompts.isPending || regenPrompts.isPending} onClick={() => resetPrompts.mutate()}
+              className="rounded border px-2 py-1 text-xs disabled:opacity-40">{resetPrompts.isPending ? 'กำลังรีเซ็ต…' : 'Reset จากต้นฉบับ'}</button>
+            <button type="button" disabled={resetPrompts.isPending || regenPrompts.isPending} onClick={() => regenPrompts.mutate()}
+              className="rounded border px-2 py-1 text-xs disabled:opacity-40">{regenPrompts.isPending ? 'กำลังสร้าง…' : 'Regen Prompts'}</button>
+          </div>
+          {(resetPrompts.isError || regenPrompts.isError) && <p role="alert" className="text-xs text-red-700">อัปเดต Prompt สถานที่ไม่สำเร็จ</p>}
+        </div>
+      </ResourceCardDetails>
     </div>
   )
 }
 
-function FactionCard({ faction, onUpdate, onDelete, episodeId, projectId, resources, reference, onApproveReference }: {
+function FactionCard({ faction, onUpdate, onDelete, episodeId, projectId, resources, reference, onApproveReference,
+  onUpdateReference, onDeleteReference }: {
   faction: Faction
   onUpdate: (data: Partial<Faction>) => Promise<unknown>
   onDelete: () => void
@@ -380,43 +328,52 @@ function FactionCard({ faction, onUpdate, onDelete, episodeId, projectId, resour
   resources: EpisodeImageResources
   reference?: PropObject
   onApproveReference: (id: string) => void
+  onUpdateReference: (id: string, data: Partial<PropObject>) => Promise<unknown>
+  onDeleteReference: (id: string) => void
 }) {
-  const [open, setOpen] = useState(false)
+  const { triggerRef, coverAction } = useResourceCardTrigger(faction.name)
   const qc = useQueryClient()
+  const slotKey = reference ? propImageKey(reference._id) : undefined
   const createReference = useMutation({
     mutationFn: () => createBibleEntry(episodeId, { kind: 'extra', factionName: faction.name, name: faction.name,
       description: faction.costumeDescription || faction.description, visualPrompt: faction.costumePrompt }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['props', projectId] }),
   })
   return (
-    <div className="border rounded-lg overflow-hidden">
-      <button onClick={() => setOpen(o => !o)} className="w-full flex justify-between items-center px-4 py-3 bg-white text-left">
-        <div className="flex items-center gap-2">
-          <span className="font-semibold">{faction.name}</span>
-          <span className="text-xs text-gray-400">{faction.description}</span>
-        </div>
-        <span className="text-gray-300 text-xs">{open ? '▲' : '▼'}</span>
-      </button>
-      {open && (
-        <div className="px-4 pb-4 pt-2 border-t bg-gray-50 space-y-3">
-          <EditableField label="บทบาทของกลุ่ม" value={faction.description} onSave={v => onUpdate({ description: v })} />
-          <EditableField label="รายละเอียดชุด" value={faction.costumeDescription} onSave={v => onUpdate({ costumeDescription: v })} />
-          <EditableField label="พรอมป์ชุด" value={faction.costumePrompt} onSave={v => onUpdate({ costumePrompt: v })} />
-          {reference ? <div className="space-y-2">
-            <ImageResourceSlot slotKey={propImageKey(reference._id)} resources={resources} />
-            {reference.status === 'draft' && <button type="button" onClick={() => onApproveReference(reference._id)}
-              className="rounded bg-green-600 px-3 py-1 text-sm text-white">อนุมัติภาพอ้างอิง</button>}
-          </div> : <div className="space-y-2">
-            <button type="button" onClick={() => createReference.mutate()} disabled={createReference.isPending}
-              className="rounded border px-3 py-1 text-sm disabled:opacity-50">+ เพิ่มช่องแนบภาพอ้างอิง</button>
-            {createReference.isError && <p role="alert" className="text-sm text-red-700">เพิ่มช่องแนบภาพไม่สำเร็จ กรุณาลองอีกครั้ง</p>}
+    <div className="resource-card">
+      <ReferenceCardCover slotKeys={slotKey ? [slotKey] : []} resources={resources} action={{ ...coverAction, allowEmpty: true }} />
+      <div className="resource-card-header">
+        <ResourceCardTitle name={faction.name} status={slotKey
+          ? <RefStatusBadges slotKeys={[slotKey]} resources={resources} compact />
+          : <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600">ขาดรูป</span>} />
+      </div>
+      {reference && slotKey && <ImageCardActions label={faction.name} prompt={reference.visualPrompt || faction.costumePrompt || ''}
+        slotKey={slotKey} resources={resources} />}
+      <ResourceCardDetails name={faction.name} triggerRef={triggerRef} hideTrigger
+        actions={!reference && <button type="button" onClick={() => createReference.mutate()} disabled={createReference.isPending}
+          className="rounded border px-3 py-1 text-sm disabled:opacity-50">+ เพิ่มช่องแนบภาพอ้างอิง</button>}>
+        <div className="space-y-3">
+          <CardTextField label="บทบาทของกลุ่ม" value={faction.description} onSave={v => onUpdate({ description: v })} />
+          <CardTextField label="รายละเอียดชุด" value={faction.costumeDescription} onSave={v => onUpdate({ costumeDescription: v })} />
+          <CardTextField label="พรอมป์ชุด" value={faction.costumePrompt} onSave={v => onUpdate({ costumePrompt: v })} />
+          {reference && slotKey && <div className="space-y-2">
+            <ImageResourceSlot slotKey={slotKey} resources={resources} staticCover />
+            <CardTextField label="ใช้ภาพอ้างอิง" value={reference.description} onSave={description => onUpdateReference(reference._id, { description })} />
+            <CardTextField label="รายละเอียดภาพ" value={reference.visualPrompt} onSave={visualPrompt => onUpdateReference(reference._id, { visualPrompt })} />
+            {reference.status !== 'approved' && <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => onApproveReference(reference._id)}
+                className="rounded bg-green-600 px-3 py-1 text-sm text-white">อนุมัติภาพอ้างอิง</button>
+              <button type="button" onClick={() => { if (confirm(`ลบภาพอ้างอิง "${reference.name}"?`)) onDeleteReference(reference._id) }}
+                className="rounded border px-3 py-1 text-sm text-red-600">ลบภาพอ้างอิง</button>
+            </div>}
           </div>}
           <button
             onClick={() => { if (confirm(`ลบ faction "${faction.name}"?`)) onDelete() }}
             className="text-xs px-2 py-1 text-red-500 border border-red-200 rounded hover:bg-red-50"
-          >✕ ลบ</button>
+          >ลบ</button>
         </div>
-      )}
+      </ResourceCardDetails>
+      {createReference.isError && <p role="alert" className="px-3 pb-3 text-sm text-red-700">เพิ่มช่องแนบภาพไม่สำเร็จ กรุณาลองอีกครั้ง</p>}
     </div>
   )
 }
@@ -458,8 +415,13 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
     queryKey: ['props', projectId],
     queryFn: () => propsApi.list(projectId),
   })
-  const props = catalog.filter(item => !item.referenceOnly)
-  const extras = catalog.filter(item => item.referenceOnly)
+  const factionReferences = new Map(factions.map(faction => [
+    faction.name, catalog.find(item => item.referenceOnly && item.factionName === faction.name),
+  ]))
+  const managedReferenceIds = new Set([...factionReferences.values()].map(reference => reference?._id))
+  const visibleProps = showAll ? catalog : catalog.filter(item => !item.episodes?.length || item.episodes.includes(currentEp))
+  const props = visibleProps.filter(item => !item.referenceOnly)
+  const extras = visibleProps.filter(item => item.referenceOnly && !managedReferenceIds.has(item._id))
   const shownProps = tab === 'extras' ? extras : props
   const entryKind = manualTabs[tab]
   const addLabel = { chars: 'ตัวละคร', locs: 'สถานที่', props: 'สิ่งของ', extras: 'ภาพอ้างอิงอื่น ๆ', factions: 'กลุ่ม/ชุด' }[tab]
@@ -468,6 +430,13 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
   const locationIds = new Set(statusData?.bible?.locationIds)
   const chars = showAll ? allChars : allChars.filter(c => characterIds.has(c._id))
   const locs = showAll ? allLocs : allLocs.filter(l => locationIds.has(l._id))
+  const tabSlots = {
+    chars: chars.flatMap(characterReferenceKeys),
+    locs: locs.map(loc => locationImageKey(loc._id)),
+    factions: [...factionReferences.values()].flatMap(ref => ref ? [propImageKey(ref._id)] : []),
+    props: props.map(prop => propImageKey(prop._id)),
+    extras: extras.map(extra => propImageKey(extra._id)),
+  }
 
   const runS1 = useMutation({
     mutationFn: (confirmBibleRerun: boolean) => episodesApi.runStage(episodeId, 'S1', { confirmBibleRerun }),
@@ -570,24 +539,35 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
   ].filter(Boolean).join(' และ ')
 
   return (
-    <div className="p-6 max-w-4xl mx-auto space-y-4">
-      <div className="flex justify-between items-center">
-        <div className="flex items-center gap-3">
-          <h2 className="text-xl font-semibold">ขั้น 2 – Story Bible</h2>
+    <div className="workspace-page mx-auto max-w-6xl space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="text-xl font-semibold">ขั้น 2 – Bible &amp; Ref</h2>
           <EpisodeScopeToggle episodeNumber={currentEp} showAll={showAll} onToggle={() => setShowAll(value => !value)} />
         </div>
-        <button
-          onClick={() => {
-            if (statusData?.bibleAnalysis?.hasRun) {
-              runS1.reset()
-              setConfirmAnalysis(true)
-            } else runS1.mutate(false)
-          }}
-          disabled={runS1.isPending || analysisActive}
-          className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-40"
-        >
-          {(runS1.isPending || analysisActive) ? '⏳ กำลังวิเคราะห์…' : '🤖 ให้ AI วิเคราะห์'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (statusData?.bibleAnalysis?.hasRun) {
+                runS1.reset()
+                setConfirmAnalysis(true)
+              } else runS1.mutate(false)
+            }}
+            disabled={runS1.isPending || analysisActive}
+            className="px-4 py-2 app-primary-action rounded disabled:opacity-40"
+          >
+            {(runS1.isPending || analysisActive) ? 'กำลังวิเคราะห์…' : 'ให้ AI วิเคราะห์'}
+          </button>
+          <button
+            type="button"
+            onClick={onDone}
+            disabled={!bibleApproved}
+            className="px-6 py-2 bg-green-600 text-white rounded hover:bg-green-700 disabled:opacity-40"
+          >
+            ไปขั้น 3 – Clips <Icon name="arrowRight" className="ml-1 size-3.5" />
+          </button>
+        </div>
       </div>
       {confirmAnalysis && <BibleAnalysisDialog episodeNumber={currentEp} onCancel={() => { setConfirmAnalysis(false); runS1.reset() }}
         onConfirm={() => { setConfirmAnalysis(false); runS1.mutate(true) }} />}
@@ -595,14 +575,14 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
       {/* needsReview queue */}
       {needsReviewChars.length > 0 && (
         <div className="bg-orange-50 border border-orange-200 rounded-lg p-4 space-y-2">
-          <div className="text-sm font-medium text-orange-800">⚠ ต้องตัดสินใจ ({needsReviewChars.length} รายการ)</div>
+          <div className="text-sm font-medium text-orange-800">ต้องตัดสินใจ ({needsReviewChars.length} รายการ)</div>
           {needsReviewChars.map(c => (
             <div key={c._id} className="flex items-center gap-3 text-sm">
               <span className="font-medium">{c.name}</span>
               <span className="text-gray-500">อาจซ้ำกับตัวละครที่มีอยู่</span>
               <div className="ml-auto flex items-center gap-2">
                 <button type="button" disabled={allChars.length < 2} onClick={() => openMerge(c)}
-                  className="rounded bg-blue-700 px-2 py-1 text-xs text-white">Merge</button>
+                  className="rounded app-primary-action px-2 py-1 text-xs">Merge</button>
                 <button type="button" onClick={() => approveChar.mutate(c._id)}
                   className="rounded border px-2 py-1 text-xs">เก็บแยก</button>
               </div>
@@ -638,12 +618,16 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
       )}
 
       <>
-          <div className="flex flex-wrap gap-2 border-b">
+          <ImageWorkspaceControls resources={resources} />
+          {(chars.length > 0 || locs.length > 0 || visibleProps.length > 0) && (
+            <p className="text-sm text-gray-500">หลังเลือกรูป ให้กด “อัปเดต Ref” · พรอมป์วิดีโอใช้ได้สูงสุด {MAX_REFERENCE_IMAGES} รูปต่อคลิป</p>
+          )}
+          <div className="app-tabs" role="group" aria-label="หมวด Bible และภาพอ้างอิง">
             {(['chars', 'locs', 'factions', 'props', 'extras'] as const).map(t => (
-              <button key={t} onClick={() => { if (tab !== t) changeAiTab(() => setTab(t)) }}
-                className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors
-                  ${tab === t ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
+              <button key={t} type="button" aria-pressed={tab === t} className="app-tab"
+                onClick={() => { if (tab !== t) changeAiTab(() => setTab(t), ['images', 'scenes']) }}>
                 {t === 'chars' ? `ตัวละคร (${chars.length}${showAll ? '' : `/${allChars.length}`})` : t === 'locs' ? `สถานที่ (${locs.length}${showAll ? '' : `/${allLocs.length}`})` : t === 'factions' ? `กลุ่ม/ชุด (${factions.length})` : t === 'extras' ? `ภาพอ้างอิงอื่น ๆ (${extras.length})` : `สิ่งของ (${props.length})`}
+                <RefTabWarnings slotKeys={tabSlots[t]} resources={resources} />
               </button>
             ))}
           </div>
@@ -661,12 +645,7 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
             }} /> : <button type="button" onClick={() => { setSavedEntry(''); setEntryToAdd(entryKind) }}
               className="rounded-lg border border-blue-300 px-3 py-1.5 text-sm font-medium text-blue-700">+ เพิ่ม{addLabel}</button>}
 
-          <details className="rounded-lg border px-3 py-2">
-            <summary className="cursor-pointer text-sm font-medium">โฟลเดอร์สำหรับแนบภาพอ้างอิง</summary>
-            <div className="mt-2"><ImageWorkspaceControls resources={resources} /></div>
-          </details>
-
-          <div className="space-y-3">
+          <div className="resource-card-grid">
             {tab === 'chars' && (loadingChars
               ? <div className="text-gray-400">กำลังโหลด…</div>
               : chars.map(c => (
@@ -687,7 +666,7 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
                   onRegenerate={() => regenerateChar.mutateAsync(c._id)}
                   onReset={() => resetChar.mutateAsync(c._id)}
                   onFixUnknown={() => fixUnknownChar.mutateAsync(c._id)}
-                  onAudioDone={() => qc.invalidateQueries({ queryKey: ['characters', projectId] })}
+                  onRefresh={() => qc.invalidateQueries({ queryKey: ['characters', projectId] })}
                 />
               ))
             )}
@@ -695,6 +674,7 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
               ? <div className="text-gray-400">กำลังโหลด…</div>
               : locs.map(l => (
                 <LocCard key={l._id} loc={l} resources={resources}
+                  onRefresh={() => refreshBible('locations')}
                   onApprove={() => approveLoc.mutate(l._id)}
                   onUpdate={(data) => updateLoc.mutateAsync({ id: l._id, data })}
                 />
@@ -705,8 +685,10 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
               : factions.map(f => (
                 <FactionCard key={f.name} faction={f}
                   episodeId={episodeId} projectId={projectId} resources={resources}
-                  reference={extras.find(item => item.factionName === f.name)}
+                  reference={factionReferences.get(f.name)}
                   onApproveReference={id => approveProp.mutate(id)}
+                  onUpdateReference={(id, data) => updateProp.mutateAsync({ id, data })}
+                  onDeleteReference={id => deleteProp.mutate(id)}
                   onUpdate={(data) => updateFaction.mutateAsync({ name: f.name, data })}
                   onDelete={() => deleteFaction.mutate(f.name)}
                 />
@@ -735,14 +717,6 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
       {statusData?.counts?.chars === 0 && !jobId && (
         <p className="text-sm text-gray-600">กด “ให้ AI วิเคราะห์” เพื่อหาตัวละครที่ใช้ในตอนนี้</p>
       )}
-      <button
-        onClick={onDone}
-        disabled={!bibleApproved}
-        className="px-6 py-2 bg-green-600 text-white rounded hover:bg-green-700 disabled:opacity-40"
-      >
-        อนุมัติ Bible และไปขั้น Scenes ▶
-      </button>
-
       <JobProgressPanel job={streamJob} onDismiss={() => setJobId(null)} />
     </div>
   )

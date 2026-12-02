@@ -38,7 +38,7 @@ export async function updateReferencePrompt(projectId: string, slotKey: string) 
     const { data } = await postAi<ReferenceUpdateResult>('AI กำลังวิเคราะห์ภาพอ้างอิง', `/projects/${projectId}/image-reference`, image, {
       params: { key: slotKey },
       headers: { 'Content-Type': 'image/jpeg' },
-    })
+    }, 'images')
     if (data.updated) {
       await setImageRefUpdated(projectId, slotKey, workspace, ref.file, true)
     }

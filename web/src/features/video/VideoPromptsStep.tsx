@@ -1,5 +1,6 @@
+import { Icon } from '../../components/Icon'
 import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useId, useRef, useState } from 'react'
 import { changeAiTab, confirmAiCancellation, trackAiWork } from '../../lib/aiWork'
 import { bgmApi, elevenLabsApi, episodeBgmApi, promptsApi, projectsApi, scenesApi, shotApprovalKey } from '../../lib/api'
 import { useAppSettings } from '../../hooks/useAppSettings'
@@ -8,6 +9,7 @@ import type { Clip, ElevenLabsLine, ElevenLabsSpeaker, MusicCue, Scene } from '.
 import type { EpisodeImageResources } from '../images/useImageResources'
 import { inspectImageWorkspace } from '../images/imageResourceStore'
 import { referenceUpdateKey } from '../images/updateReferencePrompt'
+import { SceneReferenceThumbnail } from '../shots/SceneReferenceThumbnail'
 import { RunningHubConnection, RunningHubSetup } from './RunningHubSetup'
 import { RunningHubClip } from './RunningHubClip'
 import { buildSendFormData, clipImageSlots } from './clipReferences'
@@ -31,21 +33,29 @@ interface Props {
 
 // ---- Shared UI ----
 
-function CopyButton({ text, label = 'copy' }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false)
+function CopyButton({ text, label = 'Copy Prompt' }: { text: string; label?: string }) {
+  const [status, setStatus] = useState<'idle' | 'copied' | 'error'>('idle')
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text)
+      setStatus('copied')
+      setTimeout(() => setStatus(current => current === 'copied' ? 'idle' : current), 1500)
+    } catch {
+      setStatus('error')
+    }
+  }
   return (
-    <button
-      onClick={() => { navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1500) }}
-      className="text-xs px-2 py-1 border rounded hover:bg-gray-50 shrink-0"
-    >
-      {copied ? '✔ copied' : label}
+    <button type="button" onClick={() => void copy()} aria-label={label}
+      className="palette-action palette-action-small" data-tone="yellow">
+      <Icon name={status === 'copied' ? 'check' : 'copy'} className="size-3.5" />
+      <span aria-live="polite">{status === 'copied' ? 'คัดลอกแล้ว' : status === 'error' ? 'ลองคัดลอกอีกครั้ง' : label}</span>
     </button>
   )
 }
 
 function DownloadButton({ text, filename }: { text: string; filename: string }) {
   return (
-    <button
+    <button type="button" aria-label={`ดาวน์โหลด ${filename}`}
       onClick={() => {
         const blob = new Blob([text], { type: 'text/markdown' })
         const url = URL.createObjectURL(blob)
@@ -53,25 +63,15 @@ function DownloadButton({ text, filename }: { text: string; filename: string }) 
         a.href = url; a.download = filename; a.click()
         URL.revokeObjectURL(url)
       }}
-      className="text-xs px-2 py-1 border rounded hover:bg-gray-50 shrink-0"
+      className="palette-action palette-action-small" data-tone="blue"
       title={filename}
     >
-      ↓ .md
+      <Icon name="file" className="size-3.5" /> .md
     </button>
   )
 }
 
 // ---- Tab 1: DY Prompts Viewer ----
-
-function PictureThumbnail({ file }: { file: File }) {
-  const preview = useRef<HTMLImageElement>(null)
-  useEffect(() => {
-    const url = URL.createObjectURL(file)
-    if (preview.current) preview.current.src = url
-    return () => URL.revokeObjectURL(url)
-  }, [file])
-  return <img ref={preview} alt="" className="h-12 w-12 shrink-0 rounded bg-slate-100 object-contain" />
-}
 
 function ClipPromptEditor({ scene, clip, resources, onImages }: { scene: Scene; clip: Clip; resources: EpisodeImageResources; onImages: () => void }) {
   const queryClient = useQueryClient()
@@ -93,12 +93,12 @@ function ClipPromptEditor({ scene, clip, resources, onImages }: { scene: Scene; 
       const entries = pictureIds.map(id => choices.find(choice => choice.id === id)?.selection)
       let referenceSelection: Parameters<typeof promptsApi.saveClipPrompt>[2]['referenceSelection']
       if (refsChanged) {
-        if (entries.some(entry => !entry)) throw new Error('ภาพที่เพิ่งเลือกไม่พร้อมใช้งาน กรุณาตรวจภาพในขั้น 5')
+        if (entries.some(entry => !entry)) throw new Error('ภาพที่เพิ่งเลือกไม่พร้อมใช้งาน กรุณาตรวจภาพใน Bible & Ref')
         referenceSelection = entries.filter(entry => entry !== undefined)
         const newKeys = referenceSelection.flatMap(entry => 'resourceKey' in entry ? [entry.resourceKey] : [])
         if (newKeys.length) {
           const { references } = await inspectImageWorkspace(resources.projectId, newKeys)
-          if (newKeys.some(key => !readyPicture(references[key]))) throw new Error('กรุณาตรวจไฟล์และอัปเดต Ref ในขั้น 5 ก่อนบันทึกภาพที่เลือก')
+          if (newKeys.some(key => !readyPicture(references[key]))) throw new Error('กรุณาตรวจไฟล์และอัปเดต Ref ใน Bible & Ref ก่อนบันทึกภาพที่เลือก')
         }
       }
       return promptsApi.saveClipPrompt(scene._id, clip.clipCode, { videoPrompt, promptVersion, referenceSelection })
@@ -121,16 +121,26 @@ function ClipPromptEditor({ scene, clip, resources, onImages }: { scene: Scene; 
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs text-gray-500">{scene.dramaBeat ? 'MiniMax H3 · 9:16' : 'DY Prompt'}</span>
-        <div className="flex gap-1">
-          {!draft && <button type="button" className="shrink-0 rounded border px-2 py-1 text-xs hover:bg-gray-50"
-            onClick={() => { save.reset(); setDraft({ videoPrompt: clip.videoPrompt, promptVersion: version, pictureIds: currentIds }) }}>แก้ไขพรอมป์</button>}
+        <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={save.isPending}
+            className="palette-action palette-action-small min-w-36 justify-center" data-tone={draft ? 'blue' : 'periwinkle'}
+            onClick={() => {
+              if (draft) {
+                setDraft(undefined)
+              } else {
+                save.reset()
+                setDraft({ videoPrompt: clip.videoPrompt, promptVersion: version, pictureIds: currentIds })
+              }
+            }}>
+            <Icon name={draft ? 'close' : 'pencil'} className="size-3.5" /> {draft ? 'ยกเลิก' : 'แก้ไขพรอมป์'}
+          </button>
           <DownloadButton text={clip.videoPrompt} filename={`${clip.clipCode}.md`} />
           <CopyButton text={clip.videoPrompt} />
         </div>
       </div>
       {draft ? (
         <form className="space-y-2" onSubmit={event => { event.preventDefault(); if (canSave) save.mutate(draft) }}>
-          <fieldset className="rounded border bg-white p-3" disabled={save.isPending || conflict}>
+          <fieldset className="min-w-0 rounded-xl bg-white p-3" disabled={save.isPending || conflict}>
             <legend className="px-1 text-sm font-medium">เลือกภาพ Ref ({draft.pictureIds.length}/{MAX_REFERENCE_IMAGES})</legend>
             <p className="mb-2 text-xs text-slate-600">เลข Picture จะเรียงตามรายการที่เลือก ตรวจคำกำกับในพรอมป์อีกครั้งเมื่อเอาภาพออก</p>
             <div className="grid max-h-64 gap-2 overflow-y-auto sm:grid-cols-2">
@@ -140,27 +150,29 @@ function ClipPromptEditor({ scene, clip, resources, onImages }: { scene: Scene; 
                 const isExisting = 'existingIndex' in choice.selection
                 const disabled = !number && (draft.pictureIds.length >= MAX_REFERENCE_IMAGES || (!isExisting && !readyPicture(ref)))
                 return (
-                  <label key={choice.id} className="flex min-w-0 items-center gap-2 rounded border p-2 text-xs has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50">
-                    <input type="checkbox" checked={number > 0} disabled={disabled} onChange={event => {
-                      const next = event.target.checked ? [...draft.pictureIds, choice.id] : draft.pictureIds.filter(id => id !== choice.id)
-                      setDraft({ ...draft, pictureIds: next, videoPrompt: updateDraftPictures(draft.videoPrompt, draft.pictureIds, next) })
-                    }} />
-                    {ref?.status === 'ready' && <PictureThumbnail file={ref.file} />}
-                    <span className="min-w-0 break-words">
-                      {choice.name}
-                      {number > 0 && <span className="block font-mono text-blue-800">Picture {number}</span>}
-                      {!isExisting && !readyPicture(ref) && <span className="block text-amber-800">รออัปเดต Ref หรือใช้ไฟล์ภาพที่รองรับ</span>}
-                    </span>
-                  </label>
+                  <div key={choice.id} className="flex min-w-0 items-center gap-2 rounded-lg bg-gray-50 p-2 text-xs has-checked:bg-blue-50">
+                    <label className="flex min-w-0 flex-1 items-center gap-2 self-stretch">
+                      <input type="checkbox" checked={number > 0} disabled={disabled} onChange={event => {
+                        const next = event.target.checked ? [...draft.pictureIds, choice.id] : draft.pictureIds.filter(id => id !== choice.id)
+                        setDraft({ ...draft, pictureIds: next, videoPrompt: updateDraftPictures(draft.videoPrompt, draft.pictureIds, next) })
+                      }} />
+                      <span className="min-w-0 wrap-anywhere">
+                        {choice.name}
+                        {number > 0 && <span className="block font-mono text-blue-800">Picture {number}</span>}
+                        {!isExisting && !readyPicture(ref) && <span className="block text-amber-800">รออัปเดต Ref หรือใช้ไฟล์ภาพที่รองรับ</span>}
+                      </span>
+                    </label>
+                    {ref?.status === 'ready' && <SceneReferenceThumbnail name={choice.name} reference={ref} compact />}
+                  </div>
                 )
               })}
             </div>
-            <button type="button" onClick={onImages} className="mt-2 text-xs text-blue-700 underline">จัดการภาพในขั้น 5</button>
+            <button type="button" onClick={onImages} className="mt-2 text-xs text-blue-700 underline">จัดการภาพใน Bible & Ref</button>
           </fieldset>
           <label htmlFor={promptId} className="sr-only">แก้ไขพรอมป์ {clip.clipCode}</label>
           <textarea id={promptId} value={draft.videoPrompt} rows={16} maxLength={100_000} spellCheck={false} autoFocus
             readOnly={save.isPending} onChange={event => setDraft({ ...draft, videoPrompt: event.target.value })}
-            className="w-full resize-y rounded border bg-white p-3 font-mono text-sm leading-relaxed" />
+            className="w-full resize-y rounded-xl border border-divider bg-white p-3 font-mono text-sm leading-relaxed" />
           {conflict && <p role="alert" className="text-sm text-amber-800">
             มีพรอมป์เวอร์ชันใหม่แล้ว คุณยังคัดลอกข้อความที่แก้อยู่ได้ กดยกเลิกแล้วเปิดแก้ไขอีกครั้งเพื่อใช้เวอร์ชันล่าสุด
           </p>}
@@ -170,16 +182,17 @@ function ClipPromptEditor({ scene, clip, resources, onImages }: { scene: Scene; 
           {save.isError && !conflict && <p role="alert" className="text-sm text-red-700">
             {save.error instanceof Error ? save.error.message : 'บันทึกพรอมป์ไม่สำเร็จ'}
           </p>}
-          <div className="flex gap-2">
-            <button type="submit" disabled={!canSave} className="rounded bg-blue-700 px-3 py-2 text-sm text-white hover:bg-blue-800 disabled:opacity-40">
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" disabled={!canSave} className="palette-action" data-tone="mint">
+              <Icon name="check" className="size-3.5" />
               {save.isPending ? 'กำลังบันทึก…' : 'บันทึกพรอมป์'}
             </button>
             <button type="button" disabled={save.isPending} onClick={() => setDraft(undefined)}
-              className="rounded border px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-40">ยกเลิก</button>
+              className="palette-action" data-tone="blue">ยกเลิก</button>
           </div>
         </form>
       ) : (
-        <pre className="max-h-80 overflow-x-auto whitespace-pre-wrap rounded border bg-white p-3 font-mono text-xs leading-relaxed">{clip.videoPrompt}</pre>
+        <pre className="max-h-80 overflow-auto rounded-xl bg-white p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-ink">{clip.videoPrompt}</pre>
       )}
     </>
   )
@@ -211,40 +224,42 @@ function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings,
   const savedClips: Clip[] = (open ? sceneDetail?.clips ?? scene.clips : scene.clips ?? sceneDetail?.clips) ?? []
   const clips = updatingFromShots ? [] : savedClips.filter(clip => !clip.stale)
   const reviewableClips = clips.filter(clip => clip.videoPrompt.trim())
-  const hasPrompts = clips.some(c => c.videoPrompt)
+  const firstPromptIndex = clips.findIndex(clip => clip.videoPrompt)
+  const hasPrompts = firstPromptIndex !== -1
   const passedClips = clips.filter(clip => clip.reviewedPromptVersion === (clip.promptVersion ?? 1)).length
   const scenePassed = passedClips > 0 && passedClips === savedClips.length
   const allPrompts = clips.map(c => c.videoPrompt).filter(Boolean).join('\n\n---\n\n')
   const sceneCode = (scene as any).sceneCode ?? scene._id
 
   return (
-    <div className={`border rounded-lg overflow-hidden ${scenePassed ? 'border-green-400' : ''}`}>
-      <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${scenePassed ? 'bg-green-50' : 'bg-white'}`}>
+    <section className="overflow-hidden rounded-2xl bg-white">
+      <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${scenePassed ? 'bg-green-50' : ''}`}>
         <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)}
-          className={`flex min-w-0 flex-1 items-center justify-between gap-3 px-4 py-3 text-left ${scenePassed ? 'hover:bg-green-100' : 'hover:bg-gray-50'}`}>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="font-mono text-xs text-gray-400">{sceneCode}</span>
-            <span className="font-medium">{scene.title}</span>
-            <span className="text-xs text-gray-400">{scene.estDurationSec}s</span>
+          className={`prompt-panel-toggle flex min-w-0 flex-1 basis-full items-center justify-between gap-3 px-4 py-3.5 text-left focus-visible:-outline-offset-2 sm:basis-0 ${scenePassed ? 'hover:bg-green-100' : 'hover:bg-gray-50'}`}>
+          <span className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="rounded-full bg-blue-50 px-2 py-0.5 font-mono text-xs font-semibold text-blue-700">{sceneCode}</span>
+            <span className="break-words text-sm font-semibold text-ink">{scene.title}</span>
+            <span className="text-xs tabular-nums text-gray-600">{scene.estDurationSec}s</span>
             {hasPrompts && (
-              <span className="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded">✔ {clips.length} clips</span>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-gray-600">{clips.length} คลิป</span>
             )}
             {passedClips > 0 && (
-              <span className="rounded bg-green-100 px-1.5 py-0.5 text-xs font-medium text-green-800">
+              <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">
+                <Icon name="check" className="size-3" />
                 ผ่านแล้ว {passedClips}/{savedClips.length}
               </span>
             )}
             {generationCount !== undefined && (
-              <span className="whitespace-nowrap rounded bg-violet-100 px-1.5 py-0.5 text-xs font-medium text-violet-800"
+              <span className="whitespace-nowrap rounded-full bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-800"
                 title="จำนวนงานสร้างวิดีโอที่ RunningHub รับจากซีนนี้">
                 Gen {generationCount} ครั้ง
               </span>
             )}
-          </div>
-          <span className="text-gray-400 text-sm">{open ? '▲' : '▼'}</span>
+          </span>
+          <Icon name={open ? 'chevronUp' : 'chevronDown'} className="size-4 text-gray-600" />
         </button>
         {reviewableClips.length > 0 && (
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1.5 px-4 pb-3 sm:ml-auto sm:justify-end sm:py-2">
             {reviewableClips.map(clip => {
               const promptVersion = clip.promptVersion ?? 1
               const passed = clip.reviewedPromptVersion === promptVersion
@@ -252,11 +267,11 @@ function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings,
                 <button key={clip.clipCode} type="button" aria-label={`ทำเครื่องหมายว่าผ่าน ${clip.clipCode}`} aria-pressed={passed}
                   disabled={review.isPending || regen.isPending}
                   onClick={() => review.mutate({ clipCode: clip.clipCode, passed: !passed, promptVersion })}
-                  className={`whitespace-nowrap rounded border px-2.5 py-1.5 text-xs font-medium disabled:opacity-50 ${passed
-                    ? 'border-green-400 bg-green-100 text-green-800 hover:bg-green-200' : 'border-gray-300 bg-white hover:bg-gray-50'}`}>
+                  className="palette-action palette-action-small" data-tone={passed ? 'mint' : 'blue'}>
+                  <Icon name={passed ? 'check' : 'circle'} className="size-3.5" />
                   {clips.length > 1 && <span className="mr-1 font-mono">{clip.clipCode.split('-').at(-1)}</span>}
                   {review.isPending && review.variables?.clipCode === clip.clipCode ? 'กำลังบันทึก…'
-                    : passed ? '✓ ผ่านแล้ว' : 'ทำเครื่องหมายว่าผ่าน'}
+                    : passed ? 'ผ่านแล้ว' : 'ทำเครื่องหมายว่าผ่าน'}
                 </button>
               )
             })}
@@ -264,7 +279,7 @@ function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings,
         )}
       </div>
       {review.isError && <p role="alert" className="px-4 pb-2 text-xs text-red-700">{review.error.message}</p>}
-      <div hidden={!open} className="border-t bg-gray-50 px-4 pb-4 pt-3 space-y-4">
+      <div hidden={!open} className="space-y-3 border-t border-divider/60 px-4 py-3.5 sm:px-5">
         {updatingFromShots ? (
           <p role="status" className="text-sm text-blue-700">กำลังอัปเดต Video Prompt จากช็อตที่อนุมัติ…</p>
         ) : savedClips.some(clip => clip.stale && clip.videoPrompt) && (
@@ -272,21 +287,11 @@ function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings,
         )}
         {savedClips.length === 0 && !updatingFromShots && (
           <div className="flex items-center gap-3">
-            <div className="text-sm text-gray-400">ยังไม่มี clips — ไปขั้น 6 เพื่อสร้าง prompt ก่อน</div>
+            <div className="text-sm text-gray-400">ยังไม่มี clips — ไปขั้น Data Prompt เพื่อสร้าง prompt ก่อน</div>
           </div>
         )}
-        {hasPrompts && !updatingFromShots && (
-          <div className="flex justify-end">
-            <button onClick={() => { if (confirm(`Regenerate video prompt ทั้งซีน ${sceneCode}?`)) regen.mutate() }}
-              disabled={regen.isPending}
-              className="text-xs px-2 py-1 border border-orange-300 text-orange-600 rounded hover:bg-orange-50 disabled:opacity-40 flex items-center gap-1">
-              {regen.isPending ? 'กำลัง regenerate…' : '↺ Regenerate Prompt'}
-            </button>
-          </div>
-        )}
-        {regen.isError && <p className="text-xs text-red-600">{String(regen.error)}</p>}
         {clips.length > 1 && (
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <DownloadButton text={allPrompts} filename={`${sceneCode}-ALL.md`} />
             <CopyButton text={allPrompts} label={`copy ทั้ง ${clips.length} clips`} />
           </div>
@@ -294,11 +299,14 @@ function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings,
         {clips.map((clip, i) => {
           const passed = clip.reviewedPromptVersion === (clip.promptVersion ?? 1)
           return (
-            <div key={clip.clipCode} className={`space-y-2 rounded-lg border p-3 ${passed ? 'border-green-400 bg-green-50' : 'border-transparent'}`}>
+            <div key={clip.clipCode} className="min-w-0 space-y-3 rounded-xl bg-gray-50 p-3 sm:p-4">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono text-sm font-medium">{clip.clipCode}</span>
                 <span className="text-xs text-gray-500">{clip.durationSec}s{scene.dramaBeat && ` · ${clip.startOffsetSec}–${clip.startOffsetSec + clip.durationSec}s ของตอน`}</span>
                 <span className="text-xs text-gray-400">คลิป {i + 1}/{clips.length} ของซีน</span>
+                {passed && <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">
+                  <Icon name="check" className="size-3" /> ผ่านแล้ว
+                </span>}
                 {clip.promptRevision ? (
                   <span className="ml-auto rounded bg-violet-100 px-2 py-0.5 text-xs font-semibold text-violet-800">
                     {clip.promptRevision.kind === 'manual' ? 'แก้ไขด้วยตนเอง' : 'อัปเดตจากคอมเมนต์'} · v{clip.promptVersion}
@@ -306,8 +314,21 @@ function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings,
                 ) : <span className="text-xs text-gray-400 ml-auto">v{clip.promptVersion ?? 1}</span>}
               </div>
               {clip.videoPrompt ? (
-                <div className="space-y-2">
-                  <ReferenceSlots clip={clip} resources={resources} />
+                <RunningHubClip scene={scene} clip={clip} projectId={projectId} episodeNumber={episodeNumber} resources={resources}
+                  settings={settings} visible={visible && open} onSetup={onSetup} onImages={onImages} projectRatio={projectRatio}>
+                  {i === firstPromptIndex && (
+                    <>
+                      <button type="button" title="สร้างพรอมป์ใหม่ทั้งซีน"
+                        onClick={() => { if (confirm(`Regenerate video prompt ทั้งซีน ${sceneCode}?`)) regen.mutate() }}
+                        disabled={regen.isPending}
+                        className="palette-action palette-action-small" data-tone="peach">
+                        <Icon name="refresh" className={`size-3.5 ${regen.isPending ? 'motion-safe:animate-spin' : ''}`} />
+                        {regen.isPending ? 'กำลัง regenerate…' : 'Regenerate Prompt'}
+                      </button>
+                      {regen.isError && <p role="alert" className="text-xs text-red-600">{String(regen.error)}</p>}
+                    </>
+                  )}
+                  <ReferenceSlots clip={clip} resources={resources} showImagePreviews />
                   {clip.promptRevision?.comment && (
                     <p className="whitespace-pre-wrap break-words rounded bg-violet-50 px-3 py-2 text-xs text-violet-900">
                       <span className="font-semibold">คอมเมนต์ล่าสุด</span>{' '}{clip.promptRevision.comment}
@@ -335,9 +356,7 @@ function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings,
                     </details>
                   )}
                   <ClipPromptEditor scene={scene} clip={clip} resources={resources} onImages={onImages} />
-                  <RunningHubClip scene={scene} clip={clip} projectId={projectId} episodeNumber={episodeNumber} resources={resources}
-                    settings={settings} visible={visible && open} onSetup={onSetup} onImages={onImages} projectRatio={projectRatio} />
-                </div>
+                </RunningHubClip>
               ) : (
                 <div className="text-xs text-gray-400 bg-white border rounded p-3">ยังไม่มี prompt</div>
               )}
@@ -345,7 +364,7 @@ function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings,
           )
         })}
       </div>
-    </div>
+    </section>
   )
 }
 
@@ -357,22 +376,22 @@ function Section({ title, content, mono = false, badge, filename }: {
   const [open, setOpen] = useState(false)
   if (!content) return null
   return (
-    <div className="border rounded-lg overflow-hidden">
-      <button onClick={() => setOpen(o => !o)}
-        className="w-full flex justify-between items-center px-4 py-2.5 bg-white hover:bg-gray-50 text-left">
-        <div className="flex items-center gap-2">
+    <div className="overflow-hidden rounded-xl bg-gray-50">
+      <div className="flex flex-wrap items-center gap-2 px-3 py-2">
+        <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)}
+          className="prompt-panel-toggle flex min-w-0 flex-1 flex-wrap items-center gap-2 rounded-lg px-1.5 py-2 text-left hover:bg-slate-100">
           <span className="text-sm font-medium">{title}</span>
           {badge && <span className="text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">{badge}</span>}
-        </div>
-        <div className="flex items-center gap-2">
+          <Icon name={open ? 'chevronUp' : 'chevronDown'} className="ml-auto size-4 text-gray-600" />
+        </button>
+        <div className="flex flex-wrap items-center gap-2">
           {filename && <DownloadButton text={content} filename={filename} />}
           <CopyButton text={content} />
-          <span className="text-gray-400 text-xs">{open ? '▲' : '▼'}</span>
         </div>
-      </button>
+      </div>
       {open && (
-        <div className="border-t bg-gray-50 px-4 py-3">
-          <pre className={`text-xs whitespace-pre-wrap leading-relaxed overflow-x-auto max-h-[500px] ${mono ? 'font-mono' : 'font-sans'}`}>
+        <div className="border-t border-divider/60 px-4 py-3">
+          <pre className={`max-h-[500px] overflow-auto text-xs leading-relaxed break-words whitespace-pre-wrap ${mono ? 'font-mono' : 'font-sans'}`}>
             {content}
           </pre>
         </div>
@@ -397,12 +416,12 @@ function CueCard({ cue, episodeId, isGemini }: { cue: MusicCue; episodeId: strin
     },
   })
   return (
-    <div className="rounded-lg border bg-white overflow-hidden">
-      <button type="button" onClick={() => setOpen(o => !o)}
-        className="w-full flex items-start justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50">
+    <div className="overflow-hidden rounded-xl bg-gray-50">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)}
+        className="prompt-panel-toggle w-full flex items-start justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50">
         <div className="space-y-0.5">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-xs font-bold text-violet-700 bg-violet-50 border border-violet-200 rounded px-1.5 py-0.5">Cue {cue.cueNumber}</span>
+            <span className="text-xs font-bold text-violet-700 bg-violet-100 rounded-full px-1.5 py-0.5">Cue {cue.cueNumber}</span>
             <span className="text-sm font-medium">{cue.title}</span>
             <span className="text-xs text-slate-400">{cue.durationSec.toFixed(1)}s</span>
           </div>
@@ -412,11 +431,11 @@ function CueCard({ cue, episodeId, isGemini }: { cue: MusicCue; episodeId: strin
             ))}
           </div>
         </div>
-        <span className="text-slate-400 text-xs shrink-0 mt-1">{open ? '▲' : '▼'}</span>
+        <span className="text-slate-400 text-xs shrink-0 mt-1"><Icon name={open ? 'chevronUp' : 'chevronDown'} className="size-3.5" /></span>
       </button>
       {open && (
-        <div className="border-t px-4 py-3 space-y-3 bg-slate-50">
-          <div className="grid grid-cols-2 gap-2 text-xs">
+        <div className="space-y-3 border-t border-divider/60 px-4 py-3">
+          <div className="grid gap-2 text-xs sm:grid-cols-2">
             <div><span className="text-slate-500">Emotional arc: </span><span>{cue.emotionalArc}</span></div>
             <div><span className="text-slate-500">Tempo: </span><span>{cue.tempo}</span></div>
             <div><span className="text-slate-500">Instrumentation: </span><span>{cue.instrumentation}</span></div>
@@ -424,23 +443,23 @@ function CueCard({ cue, episodeId, isGemini }: { cue: MusicCue; episodeId: strin
           </div>
           <p className="text-xs text-slate-500 italic">{cue.rationale}</p>
           <div className="space-y-1">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-medium text-slate-600">Music Generation Prompt</span>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <CopyButton text={cue.prompt} label="copy prompt" />
                 <a
                   href={`https://aistudio.google.com/generate-music`}
                   target="_blank" rel="noopener noreferrer"
                   onClick={() => navigator.clipboard.writeText(cue.prompt)}
-                  className="text-xs px-2 py-1 border border-blue-300 text-blue-700 rounded hover:bg-blue-50"
+                  className="palette-action palette-action-small rounded-full" data-tone="blue"
                   title="คัดลอก prompt แล้วเปิด AI Studio (Lyria 3 Pro)"
                 >
-                  🎵 Open Lyria
+                  Open Lyria
                 </a>
                 <button type="button" onClick={() => generate.mutate()} disabled={generate.isPending || !isGemini}
-                  className="text-xs px-2 py-1 bg-violet-600 text-white rounded hover:bg-violet-700 disabled:opacity-40"
+                  className="palette-action palette-action-small" data-tone="periwinkle"
                   title={!isGemini ? 'ต้องตั้ง LLM_PROVIDER=gemini' : undefined}>
-                  {generate.isPending ? '⏳ generating…' : '🎵 Generate'}
+                  {generate.isPending ? 'generating…' : 'Generate'}
                 </button>
               </div>
             </div>
@@ -449,7 +468,7 @@ function CueCard({ cue, episodeId, isGemini }: { cue: MusicCue; episodeId: strin
           {generate.isError && <p className="text-xs text-red-600">{(generate.error as Error).message}</p>}
           {audioUrl && (
             <div className="space-y-1">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-medium text-slate-600">Generated Audio</p>
                 {actualDur && <span className="text-xs text-slate-400">{actualDur}s actual</span>}
               </div>
@@ -479,21 +498,22 @@ function EpisodeBgmPanel({ episodeId }: { episodeId: string }) {
   const analysis = query.data ?? null
 
   return (
-    <div className="rounded-xl border-2 border-violet-200 bg-violet-50 p-4 space-y-3">
-      <div className="flex items-center justify-between gap-3">
+    <div className="space-y-3 rounded-2xl bg-white p-4 sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold text-violet-800">🎼 Episode BGM Analysis</p>
-          <p className="text-xs text-violet-600 mt-0.5">วิเคราะห์ทุก scene รวมกัน — AI แนะนำว่าควรมีกี่ cue และ scene ไหนรวมกันได้</p>
+          <p className="text-base font-semibold text-ink">Episode BGM Analysis</p>
+          <p className="mt-0.5 text-sm text-gray-600">วิเคราะห์ทุก scene รวมกัน — AI แนะนำว่าควรมีกี่ cue และ scene ไหนรวมกันได้</p>
         </div>
         <button type="button" onClick={() => analyze.mutate()} disabled={analyze.isPending}
-          className="shrink-0 rounded-lg bg-violet-600 px-4 py-2 text-sm font-medium text-white hover:bg-violet-700 disabled:opacity-40">
-          {analyze.isPending ? 'กำลังวิเคราะห์…' : analysis ? '↻ Analyze ใหม่' : '✨ Analyze Episode BGM'}
+          className="palette-action" data-tone={analysis ? 'peach' : 'periwinkle'}>
+          <Icon name={analyze.isPending || analysis ? 'refresh' : 'play'} className={`size-3.5 ${analyze.isPending ? 'motion-safe:animate-spin' : ''}`} />
+          {analyze.isPending ? 'กำลังวิเคราะห์…' : analysis ? 'Analyze ใหม่' : 'Analyze Episode BGM'}
         </button>
       </div>
       {analyze.isError && <p className="text-sm text-red-600">{(analyze.error as Error).message}</p>}
       {analysis && (
         <div className="space-y-3">
-          <div className="rounded-lg bg-white border px-3 py-2">
+          <div className="rounded-xl bg-gray-50 px-3 py-2">
             <p className="text-xs font-medium text-slate-500 mb-1">Overall Emotional Arc</p>
             <p className="text-sm text-slate-700">{analysis.overallArc}</p>
           </div>
@@ -519,20 +539,21 @@ function BgmPanel({ scene }: { scene: Scene }) {
   })
   const prompt = bgmQuery.data ?? null
   return (
-    <div className="rounded-lg border bg-white">
-      <div className="flex items-center justify-between gap-3 px-4 py-3">
+    <div className="rounded-2xl bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div>
           <p className="text-sm font-medium">{scene.sceneCode} — {scene.title}</p>
           <p className="text-xs text-slate-500">{scene.totalDurationSec ? `${scene.totalDurationSec}s` : ''} · {scene.shotCount ?? 0} shots</p>
         </div>
         <button type="button" onClick={() => generate.mutate()} disabled={generate.isPending}
-          className="shrink-0 rounded-lg bg-green-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-40">
-          {generate.isPending ? 'กำลัง generate…' : prompt ? '↻ Regenerate' : '✨ Generate BGM Prompt'}
+          className="palette-action" data-tone={prompt ? 'peach' : 'blue'}>
+          <Icon name={prompt || generate.isPending ? 'refresh' : 'plus'} className="size-3.5" />
+          {generate.isPending ? 'กำลัง generate…' : prompt ? 'Regenerate' : 'Generate BGM Prompt'}
         </button>
       </div>
       {generate.isError && <p role="alert" className="px-4 pb-3 text-sm text-red-700">{(generate.error as Error).message}</p>}
       {prompt && (
-        <div className="border-t">
+        <div className="border-t border-divider/60 p-3">
           <Section title="BGM & Sound Design Prompt" content={prompt} mono filename={`${scene.sceneCode}-BGM.md`} />
         </div>
       )}
@@ -573,15 +594,15 @@ function SpeakerBlock({ speaker, lines, sceneId }: {
         <p className="text-sm font-semibold text-slate-700">{speaker.name}</p>
         <div className="flex items-center gap-1.5">
           {speaker.voiceId
-            ? <span className="text-xs text-green-700 bg-green-50 border border-green-200 rounded px-2 py-0.5">✓ Voice set</span>
-            : <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-0.5">⚠ ยังไม่ได้ตั้ง Voice</span>
+            ? <span className="text-xs text-green-700 bg-green-50 border border-green-200 rounded px-2 py-0.5">Voice set</span>
+            : <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-0.5">ยังไม่ได้ตั้ง Voice</span>
           }
         </div>
       </div>
 
       {/* Ready-to-paste script */}
       <div className="space-y-1">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs font-medium text-slate-500">Script (copy ไป ElevenLabs ได้เลย)</p>
           <CopyButton text={scriptText} label="copy script" />
         </div>
@@ -595,15 +616,15 @@ function SpeakerBlock({ speaker, lines, sceneId }: {
         {myLines.map((line, i) => {
           const result = results.find(r => r.shotNum === line.shotNum)
           return (
-            <div key={i} className="flex items-start gap-2 rounded bg-white border px-2 py-1.5">
+            <div key={i} className="flex flex-wrap items-start gap-2 rounded-xl bg-white px-3 py-2">
               <span className="text-xs text-slate-400 shrink-0 mt-0.5">Shot {line.shotNum}</span>
               <span className="flex-1 text-xs text-slate-700 break-all">{line.text}</span>
               {result
                 ? <audio controls src={result.filePath} className="h-6 w-32 shrink-0" />
                 : speaker.voiceId && (
-                  <button type="button" onClick={() => genLine.mutate()} disabled={genLine.isPending}
-                    className="shrink-0 text-xs rounded bg-violet-600 text-white px-2 py-0.5 hover:bg-violet-700 disabled:opacity-40">
-                    {genLine.isPending ? '…' : '▶'}
+                  <button type="button" aria-label={`สร้างเสียงช็อต ${line.shotNum}`} onClick={() => genLine.mutate()} disabled={genLine.isPending}
+                    className="palette-action palette-action-small" data-tone="blue">
+                    {genLine.isPending ? '…' : <Icon name="play" className="size-3.5" />}
                   </button>
                 )
               }
@@ -615,8 +636,8 @@ function SpeakerBlock({ speaker, lines, sceneId }: {
       {/* Generate all button */}
       {speaker.voiceId && (
         <button type="button" onClick={() => genAll.mutate()} disabled={genAll.isPending}
-          className="w-full rounded-lg bg-violet-600 py-1.5 text-sm font-medium text-white hover:bg-violet-700 disabled:opacity-40">
-          {genAll.isPending ? 'กำลัง generate…' : '🎙 Generate ทุก line ของ ' + speaker.name}
+          className="palette-action" data-tone="periwinkle">
+          {genAll.isPending ? 'กำลัง generate…' : 'Generate ทุก line ของ ' + speaker.name}
         </button>
       )}
       {genAll.isError && <p className="text-xs text-red-600">{(genAll.error as Error).message}</p>}
@@ -635,17 +656,17 @@ function DialoguePanel({ scene }: { scene: Scene }) {
 
   const { lines = [], speakers = [] } = linesQuery.data ?? {}
 
-  if (linesQuery.isLoading) return <div className="rounded-lg border bg-white px-4 py-3 text-sm text-slate-400">กำลังโหลด…</div>
+  if (linesQuery.isLoading) return <div className="rounded-2xl bg-white px-4 py-3 text-sm text-slate-400">กำลังโหลด…</div>
   if (!lines.length) return (
-    <div className="rounded-lg border bg-white px-4 py-3">
+    <div className="rounded-2xl bg-white px-4 py-3">
       <p className="text-sm font-medium">{scene.sceneCode} — {scene.title}</p>
       <p className="text-xs text-slate-400 mt-1">ไม่มีบทสนทนาในซีนนี้</p>
     </div>
   )
 
   return (
-    <div className="rounded-lg border bg-white">
-      <div className="px-4 py-3 border-b">
+    <div className="rounded-2xl bg-white">
+      <div className="border-b border-divider/60 px-4 py-3">
         <p className="text-sm font-medium">{scene.sceneCode} — {scene.title}</p>
         <p className="text-xs text-slate-500 mt-0.5">{lines.length} lines · {speakers.length} speakers</p>
       </div>
@@ -773,22 +794,23 @@ function AutoGenQueue({ scenes, projectId, resources, settings, episodeId }: {
   }
 
   return (
-    <div className="rounded-xl border-2 border-blue-200 bg-blue-50 p-4 space-y-3">
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-sm font-semibold text-blue-800">🚀 Auto Generate Queue</p>
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={toggleAll}
-            className="text-xs px-2 py-1 border rounded hover:bg-white">
+    <div className="space-y-3 rounded-2xl bg-blue-100 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-base font-semibold text-ink">Auto Generate Queue</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={toggleAll} aria-pressed={allSelected}
+            className="palette-action" data-tone="blue">
             {allSelected ? 'ยกเลิกทั้งหมด' : 'เลือกทั้งหมด'}
           </button>
           <button type="button" onClick={start}
             disabled={running || !queue.length || !configured}
-            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">
-            {running ? `กำลัง gen… (${progress.done}/${progress.total})` : `▶ Generate ${queue.length} clips`}
+            className="palette-action" data-tone="periwinkle">
+            <Icon name={running ? 'refresh' : 'play'} className={`size-3.5 ${running ? 'motion-safe:animate-spin' : ''}`} />
+            {running ? `กำลัง gen… (${progress.done}/${progress.total})` : `Generate ${queue.length} clips`}
           </button>
           {running && (
             <button type="button" onClick={() => void confirmAiCancellation([queueWork])}
-              className="text-xs px-2 py-1 border border-red-300 text-red-600 rounded hover:bg-red-50">หยุด</button>
+              className="palette-action" data-tone="coral"><Icon name="close" className="size-3.5" /> หยุด</button>
           )}
         </div>
       </div>
@@ -801,8 +823,8 @@ function AutoGenQueue({ scenes, projectId, resources, settings, episodeId }: {
           const hasClips = (sc.clips ?? []).some(c => !c.stale && c.videoPrompt)
           const clipCount = (sc.clips ?? []).filter(c => !c.stale && c.videoPrompt).length
           return (
-            <label key={sc._id} className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs cursor-pointer select-none transition-colors ${
-              selected.has(sc._id) ? 'border-blue-500 bg-white text-blue-700 font-medium' : 'border-slate-200 bg-white text-slate-600'
+            <label key={sc._id} className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs cursor-pointer select-none transition-colors ${
+              selected.has(sc._id) ? 'border-blue-500 bg-blue-50 text-blue-700 font-medium' : 'border-transparent bg-gray-50 text-slate-600'
             } ${!hasClips ? 'opacity-40 cursor-not-allowed' : 'hover:border-blue-300'}`}>
               <input type="checkbox" className="accent-blue-600" checked={selected.has(sc._id)}
                 disabled={!hasClips || running}
@@ -818,7 +840,7 @@ function AutoGenQueue({ scenes, projectId, resources, settings, episodeId }: {
       {progress.total > 0 && (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs text-slate-600">
-            <span>{progress.current || (progress.done === progress.total ? '✓ เสร็จแล้ว' : '')}</span>
+            <span>{progress.current || (progress.done === progress.total ? 'เสร็จแล้ว' : '')}</span>
             <span>{pct}% ({progress.done}/{progress.total})</span>
           </div>
           <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
@@ -846,7 +868,6 @@ export function VideoPromptsStep({ episodeId, episodeNumber, projectId, resource
   const [showSetup, setShowSetup] = useState(false)
 
   const updatingRef = useIsMutating({ mutationKey: referenceUpdateKey(projectId) }) > 0
-  const revisingPrompt = useIsMutating({ mutationKey: ['video-prompt-revision', episodeId] }) > 0
   const approvingScenes = useMutationState({
     filters: { mutationKey: shotApprovalKey(episodeId), status: 'pending' },
     select: mutation => mutation.state.variables,
@@ -886,31 +907,34 @@ export function VideoPromptsStep({ episodeId, episodeNumber, projectId, resource
   const savedSubtitles = subtitles.data?.workspaceId === resources.workspaceId ? subtitles.data : undefined
 
   return (
-    <div className="p-6 max-w-4xl mx-auto space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-semibold">ขั้น 7 – Video Prompts</h2>
-          <p className="mt-1 text-sm text-gray-500">ส่งพรอมป์พร้อมภาพตามลำดับ Picture เพื่อสร้างคลิปใน RunningHub</p>
-          {settings.data?.workflowId && <p className="mt-1 text-xs text-gray-600">Workflow {settings.data.workflowId} · ใช้ทุกโปรเจกต์</p>}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+    <div className="workspace-page @container min-w-0 w-full space-y-4">
+      <header className="space-y-3 rounded-2xl bg-white p-4 sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-semibold tracking-tight text-ink sm:text-xl">ขั้น 6 – Video Prompts</h2>
+            <p className="mt-1 text-sm text-gray-600">ส่งพรอมป์พร้อมภาพตามลำดับ Picture เพื่อสร้างคลิปใน RunningHub</p>
+            {settings.data?.workflowId && <p className="mt-1 break-words text-xs text-gray-500">Workflow {settings.data.workflowId} · ใช้ทุกโปรเจกต์</p>}
+          </div>
           {settings.data && <RunningHubConnection settings={settings.data} />}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 border-t border-divider/60 pt-3">
           <button type="button" disabled={settings.isLoading} onClick={() => setShowSetup(true)}
-            className="rounded-lg border px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-40">
-            Setup RunningHub
+            className="palette-action" data-tone="blue">
+            <Icon name="settings" className="size-4" /> Setup RunningHub
           </button>
           <button type="button" onClick={() => subtitles.mutate()}
             disabled={!resources.folderName || resources.isLoading || !!resources.busy || isLoading ||
-              !scenes.length || updatingRef || revisingPrompt || approvingScenes.length > 0 || subtitles.isPending}
-            className="rounded-lg border border-blue-600 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-40">
+              !scenes.length || updatingRef || approvingScenes.length > 0 || subtitles.isPending}
+            className="palette-action" data-tone="mint">
+            <Icon name={subtitles.isPending ? 'refresh' : 'file'} className={`size-4 ${subtitles.isPending ? 'motion-safe:animate-spin' : ''}`} />
             {subtitles.isPending ? 'กำลังส่งออกซับไตเติล…' : 'Export Subtitle (.srt)'}
           </button>
         </div>
-      </div>
+      </header>
 
       {visible && !resources.folderName && !resources.isLoading && (
         <p className="text-sm text-slate-600">
-          <button type="button" onClick={onImages} className="font-medium text-blue-700 underline">เลือกโฟลเดอร์ในขั้น 5</button>{' '}
+          <button type="button" onClick={onImages} className="font-medium text-blue-700 underline">เลือกโฟลเดอร์ใน Bible & Ref</button>{' '}
           เพื่อบันทึกไฟล์ซับไตเติลลง Footages/{episodeFootageFolder(episodeNumber)}
         </p>
       )}
@@ -931,21 +955,20 @@ export function VideoPromptsStep({ episodeId, episodeNumber, projectId, resource
       )}
 
       {/* Tabs */}
-      <div className="flex gap-1 border-b">
+      <div className="flex flex-wrap gap-2" role="group" aria-label="หมวดพรอมป์วิดีโอ">
         {([
-          { key: 'dy', label: 'DY Prompts' },
-          { key: 'bgm', label: '🎵 BGM' },
-          { key: 'dialogue', label: '💬 Dialogue' },
+          { key: 'dy', label: 'DY Prompts', tone: 'periwinkle', icon: 'file' },
+          { key: 'bgm', label: 'BGM', tone: 'peach', icon: 'play' },
+          { key: 'dialogue', label: 'Dialogue', tone: 'yellow', icon: 'dialogue' },
         ] as const).map(t => (
           <button
             key={t.key}
+            type="button"
+            aria-pressed={tab === t.key}
             onClick={() => { if (tab !== t.key) changeAiTab(() => setTab(t.key)) }}
-            className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-              tab === t.key
-                ? 'border-purple-600 text-purple-700'
-                : 'border-transparent text-gray-500 hover:text-gray-700'
-            }`}
+            className="palette-action" data-tone={t.tone}
           >
+            <Icon name={t.icon} className="size-3.5" />
             {t.label}
           </button>
         ))}

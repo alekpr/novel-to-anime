@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   prepareRevision: vi.fn(), saveRevision: vi.fn(),
   findCharacters: vi.fn(), writeDialogue: vi.fn(),
   saveTimingPlan: vi.fn(), refreshOffsets: vi.fn(),
-  validateHandoff: vi.fn(),
+  validateHandoff: vi.fn(), activeClipPlan: vi.fn(),
 }));
 
 vi.mock("../src/services/sceneCameraHandoff.js", async importOriginal => ({
@@ -44,6 +44,7 @@ vi.mock("../src/models/Episode.js", () => ({
   } },
 }));
 vi.mock("../src/models/Character.js", () => ({ Character: { find: mocks.findCharacters } }));
+vi.mock("../src/models/Job.js", () => ({ Job: { exists: mocks.activeClipPlan } }));
 vi.mock("../src/llm/client.js", () => ({
   callStructured: mocks.writeDialogue,
   LLMOutputValidationError: class extends Error {},
@@ -88,6 +89,20 @@ beforeEach(() => {
   mocks.findCharacters.mockReturnValue({ lean: async () => [] });
 });
 afterAll(() => app.close());
+
+it("saves a deliberate empty picture selection without changing or re-approving the shots", async () => {
+  setScene([{ videoPrompt: "Existing prompt" }], true);
+  mocks.saveTimingPlan.mockResolvedValue({ matchedCount: 1 });
+  const response = await app.inject({ method: "PATCH", url: "/scenes/scene-1/shot-references", payload: { referenceKeys: [] } });
+
+  expect(response.statusCode).toBe(200);
+  expect(response.json()).toEqual({ referenceKeys: [] });
+  expect(mocks.saveTimingPlan).toHaveBeenCalledExactlyOnceWith({ _id: scene._id, updatedAt: scene.updatedAt }, {
+    $set: { shotReferenceKeys: [], "clips.$[].stale": true },
+  });
+  expect(mocks.prepareRevision).not.toHaveBeenCalled();
+  expect(mocks.reviewDialogue).not.toHaveBeenCalled();
+});
 
 it("saves the whole edited timeline, enforces the clip cap and speech time, and updates the following clips", async () => {
   const initial = { ...scene, estDurationSec: 13, order: 6, clips: [{ videoPrompt: "Existing prompt" }] };

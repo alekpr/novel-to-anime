@@ -645,14 +645,14 @@ describe("short-drama planning", () => {
   it("rejects omitted source action and a target shorter than the content", async () => {
     returnPlan({ scenes: [first, { ...second, toParagraph: 16 }] });
     await expect(runSceneBreakdown("project", "episode", "job")).rejects.toThrow("source action in paragraphs 17");
-    db.episode.mockReturnValue({ lean: async () => ({ ...episode, targetDurationSec: 8 }) });
+    db.episode.mockReturnValue({ lean: async () => ({ ...episode, targetDurationSec: 4 }) });
     returnPlan({ scenes: [first, second] });
     await expect(runSceneBreakdown("project", "episode", "job")).rejects.toThrow("these beats need at least");
     expect(db.deleteScenes).not.toHaveBeenCalled();
   });
 
-  it("keeps a scripted closing action and saves the natural runtime when a 120s target is too long", async () => {
-    db.episode.mockReturnValue({ lean: async () => ({ ...episode, targetDurationSec: 120 }) });
+  it("keeps a scripted closing action when the natural runtime meets the episode tolerance", async () => {
+    db.episode.mockReturnValue({ lean: async () => ({ ...episode, targetDurationSec: 21 }) });
     returnPlan({ scenes: [first, { ...second, toParagraph: 17, actionOnlyBeats: [
       { paragraph: 17, action: "ค้างใบหน้าพ่อ", seconds: 1.5 },
     ] }] });
@@ -780,19 +780,22 @@ describe("short-drama planning", () => {
   });
 
   it("rejects a silent cutaway in the exchange and saves two consecutive speaking shots", async () => {
-    returnPlan({ shots: [
+    const interrupted = { shots: [
       spokenShot(1, 4.1, "พ่อ", question),
       spokenShot(2, 1, "", ""),
       spokenShot(3, 4.9, "นนท์", reply),
-    ] });
+    ] };
+    returnPlan(interrupted);
     await expect(buildShotsForScene(scene, episode, characters)).rejects.toThrow();
-    const invalid = db.llm.mock.calls[0][0].schema.safeParse({ shots: [
-      spokenShot(1, 4.1, "พ่อ", question), spokenShot(2, 1, "", ""), spokenShot(3, 4.9, "นนท์", reply),
-    ] });
+    const request = db.llm.mock.calls[0][0];
+    const invalid = request.schema.safeParse(interrupted);
     expect(invalid.error?.message).toContain("silent cutaway in the exchange leading into paragraph 14");
     expect(db.saveShot).not.toHaveBeenCalled();
 
-    returnPlan({ shots: [spokenShot(1, 4.6, "พ่อ", question), spokenShot(2, 5.4, "นนท์", reply)] });
+    const repair = request.repair(interrupted, invalid.error.issues);
+    expect(repair).toBeDefined();
+    expect(JSON.parse(repair.user).durationSec).toBe(10);
+    returnPlan(repair.merge({ shots: [spokenShot(1, 4.6, "พ่อ", question), spokenShot(3, 5.4, "นนท์", reply)] }));
     await buildShotsForScene(scene, episode, characters);
     expect(db.saveShot).toHaveBeenCalledTimes(2);
     expect(db.saveShot.mock.calls[0][1].$set.cameraSetup).toEqual({ focalLengthMm: 65, framing: "medium close-up", depthOfField: "หน้าผู้พูดชัด ฉากหลังนุ่ม" });
@@ -802,9 +805,30 @@ describe("short-drama planning", () => {
     ]);
   });
 
+  it("allows an authored action before an added line anchored after that action's paragraph", async () => {
+    const lineTh = "แล้วไง";
+    const planned = { ...scene, estDurationSec: 12, sourceRange: { fromParagraph: 13, toParagraph: 15 },
+      dramaBeat: { timingOnly: true, adaptedTiming: true, actionOnlyBeats: [
+        { paragraph: 15, action: "วินวางของในมือลงและสบตาพ่อ", seconds: 1 },
+      ], addedDialogue: [{ paragraph: 15, position: "after", speakerName: "พ่อ", lineTh }] },
+    };
+    const last = spokenShot(4, 2, "พ่อ", lineTh);
+    const draft = { shots: [spokenShot(1, 4.5, "พ่อ", question), spokenShot(2, 4.5, "นนท์", reply),
+      { ...spokenShot(3, 1, "", ""), action: "วินวางของในมือลงและสบตาพ่อ" },
+      { ...last, dialogue: [{ ...last.dialogue[0], source: "generated" }] },
+    ].map(shot => ({ ...shot, narrativePurpose: "เผยปฏิกิริยาหลังถูกกล่าวหา", cameraMovement: "กล้องนิ่ง" })) };
+    returnPlan(draft);
+    await buildShotsForScene(planned, episode, characters);
+    expect(db.llm.mock.calls[0][0].user).toContain("[after paragraph 15]");
+    expect(db.saveShot).toHaveBeenCalledTimes(4);
+    expect(db.saveShot.mock.calls[2][1].$set.dialogue).toEqual([]);
+    expect(db.saveShot.mock.calls[3][1].$set.dialogue[0]).toMatchObject({ lineTh, source: "generated" });
+  });
+
   it("carries planned additions into Shots as generated dialogue requiring review", async () => {
     const lineTh = "คุณอาช่วยฟังผมให้จบก่อนนะครับ";
-    const expanded = { ...scene, estDurationSec: 14, dramaBeat: { ...scene.dramaBeat,
+    const expanded = { ...scene, estDurationSec: 14, dramaBeat: { ...scene.dramaBeat, adaptedTiming: true,
+      adaptationNote: "ให้เห็นวินตัดสินใจขอพูดแทรก",
       addedDialogue: [{ paragraph: 14, position: "after", speakerName: "วิน", lineTh }],
     } };
     const third = { ...spokenShot(3, 4, "วิน", lineTh), characterNames: ["วิน"] };
@@ -814,6 +838,8 @@ describe("short-drama planning", () => {
     expect(db.llm.mock.calls[0][0].schema.safeParse({ shots: [...firstTwo, third] }).error?.message).toContain('must have source \\"generated\\"');
     returnPlan({ shots: [...firstTwo, { ...third, dialogue: [{ ...third.dialogue[0], source: "generated" }] }] });
     await buildShotsForScene(expanded, episode, characters);
+    expect(db.llm.mock.calls.at(-1)?.[0].user).toContain("ให้เห็นวินตัดสินใจขอพูดแทรก");
+    expect(db.updateFinalScene).toHaveBeenCalledWith(expanded._id, expect.objectContaining({ totalDurationSec: 14 }));
     expect(db.saveShot.mock.calls[2][1].$set.dialogue).toEqual([
       expect.objectContaining({ speakerId: "win", source: "generated", reviewed: false, lineTh }),
     ]);

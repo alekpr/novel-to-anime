@@ -46,7 +46,7 @@ export function MergeCharacterForm({ projectId, source, candidates, onMerged, on
     </p>}
     {merge.isError && <p role="alert" className="text-sm text-red-700">{merge.error.message}</p>}
     <div className="flex gap-2">
-      <button type="submit" disabled={!target || merge.isPending} className="rounded bg-blue-700 px-3 py-1.5 text-sm text-white">
+      <button type="submit" disabled={!target || merge.isPending} className="rounded app-primary-action px-3 py-1.5 text-sm">
         {merge.isPending ? 'กำลัง Merge…' : 'ยืนยัน Merge'}
       </button>
       <button type="button" disabled={merge.isPending} onClick={onCancel} className="rounded border px-3 py-1.5 text-sm">ยกเลิก</button>

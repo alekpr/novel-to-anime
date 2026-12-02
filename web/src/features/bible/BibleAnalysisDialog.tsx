@@ -29,7 +29,7 @@ export function BibleAnalysisDialog({ episodeNumber, onConfirm, onCancel }: {
       </div>
       <div className="flex flex-wrap justify-end gap-2">
         <button type="button" autoFocus onClick={onCancel} className="rounded border px-3 py-2 text-sm">ยกเลิก</button>
-        <button type="button" onClick={onConfirm} className="rounded bg-blue-700 px-3 py-2 text-sm font-medium text-white">วิเคราะห์อีกครั้ง</button>
+        <button type="button" onClick={onConfirm} className="rounded app-primary-action px-3 py-2 text-sm font-medium">วิเคราะห์อีกครั้ง</button>
       </div>
     </div>
   </dialog>

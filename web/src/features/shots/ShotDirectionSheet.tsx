@@ -33,10 +33,10 @@ export function ShotDirectionSheet({ shot, section }: { shot: DirectionSheetShot
   const populated = rows.filter(([, value]) => value?.trim())
   if (!populated.length) return null
   return (
-    <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 whitespace-pre-wrap text-xs text-gray-600">
+    <dl className="grid gap-x-4 gap-y-1.5 rounded-xl bg-gray-50 p-3 text-xs text-gray-600 @sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)]">
       {populated.map(([label, value, emphasized]) => <div key={label} className="contents">
         <dt className={emphasized ? 'font-semibold text-amber-900' : 'font-medium'}>{label}</dt>
-        <dd className={emphasized ? 'font-medium text-amber-900' : undefined}>{value}</dd>
+        <dd className={`min-w-0 whitespace-pre-wrap break-words ${emphasized ? 'font-medium text-amber-900' : ''}`}>{value}</dd>
       </div>)}
     </dl>
   )

@@ -7,7 +7,7 @@ import { Episode } from "../models/Episode.js";
 import { Shot } from "../models/Shot.js";
 import { runPromptGeneration } from "../services/prompt.service.js";
 import type { DramaScene } from "../services/shortDramaPrompt.service.js";
-import { ManualVideoPromptInput, reviseVideoPrompt, saveManualVideoPrompt, VideoPromptRevisionError, VideoPromptRevisionInput } from "../services/videoPromptRevision.service.js";
+import { ManualVideoPromptInput, saveManualVideoPrompt, VideoPromptRevisionError } from "../services/videoPromptRevision.service.js";
 import { ProjectActivityError } from "../services/projectLifecycle.service.js";
 import { DRAMA_REPLAN_MESSAGE, hasInvalidDramaScenes } from "../utils/shortDrama.js";
 import { countDramaDialogue, DRAMA_DIALOGUE_REQUIRED, isSilentInsertedScene } from "../utils/dramaDialogue.js";
@@ -42,19 +42,6 @@ export async function promptRoutes(app: FastifyInstance) {
       };
     } catch (error) {
       if (error instanceof SubtitleExportError) return reply.code(409).send({ error: error.message });
-      throw error;
-    }
-  });
-
-  app.post<{ Params: { sceneId: string; clipCode: string } }>("/scenes/:sceneId/clips/:clipCode/revise-prompt", async (req, reply) => {
-    const body = VideoPromptRevisionInput.safeParse(req.body);
-    if (!body.success) return reply.code(400).send({ error: "ใส่คอมเมนต์ 1–2,000 ตัวอักษรและตรวจเวอร์ชันของพรอมป์" });
-    try {
-      return await reviseVideoPrompt(req.params.sceneId, req.params.clipCode, body.data);
-    } catch (error) {
-      if (error instanceof VideoPromptRevisionError || error instanceof ProjectActivityError) {
-        return reply.code(error.statusCode).send({ error: error.message });
-      }
       throw error;
     }
   });
@@ -126,7 +113,7 @@ export async function promptRoutes(app: FastifyInstance) {
         const { sceneCode } = scene;
         try {
           if (hasInvalidDramaScenes([scene])) throw new Error(DRAMA_REPLAN_MESSAGE);
-          if (scene.dramaBeat && !scene.shotsApproved) throw new Error("อนุมัติช็อตของคลิปนี้ในขั้น 4 ก่อนสร้างพรอมป์");
+          if (scene.dramaBeat && !scene.shotsApproved) throw new Error("อนุมัติช็อตของคลิปนี้ในขั้น Shots ก่อนสร้างพรอมป์");
           const r = await runPromptGeneration(scene._id.toString(), { missingOnly });
           if (missingOnly && !r.clips.length && !r.validationErrors.length) continue;
           results.push({ sceneCode, clipCount: r.clips.length, errors: r.validationErrors });

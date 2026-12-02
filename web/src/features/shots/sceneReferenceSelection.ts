@@ -5,6 +5,7 @@ import type { ImageResource } from '../images/imageResourceStore'
 import type { EpisodeImageResources } from '../images/useImageResources'
 import { clipImageSlots } from '../video/clipReferences'
 import { applyWardrobePictureKeys, sceneOutfit, sceneVisualCastIds, useLatestAutomaticPictures, wardrobePictureKeys, wardrobeReferenceCharacterId } from '../../../../src/utils/sceneWardrobe'
+import type { VideoReferenceSlot } from '../../../../src/utils/videoClipInputs'
 
 export function readySceneReference(ref?: ImageResource): ref is Extract<ImageResource, { status: 'ready' }> {
   return ref?.status === 'ready' && ref.refUpdated && supportedReferenceImage(ref.file.name, ref.file.size)
@@ -102,4 +103,30 @@ export function sceneReferenceSelection(
     (!offscreenIds.has(choice.characterId) || visibleIds.has(choice.characterId))))
   return applyWardrobePictureKeys([...checked], locked)
     .filter(key => overrides.get(key) !== false && readySceneReference(resources.references[key])).slice(0, MAX_REFERENCE_IMAGES)
+}
+
+export function sceneAttachedReferences(
+  scene: Pick<Scene, 'clips' | 'characterIds' | 'locationId' | 'dramaBeat' | 'shotReferenceKeys'>,
+  shots: Parameters<typeof sceneReferenceSelection>[1],
+  resources: Parameters<typeof sceneReferenceSelection>[2],
+) {
+  const catalog = new Map(imageReferenceChoices(resources.chars, resources.locs, resources.props).map(item => [item.resourceKey, item]))
+  const formerKeys = new Map(resources.chars.flatMap(character => previousCharacterReferenceKeys(character)
+    .map(key => [key, characterReferenceKeys(character)[0]] as const)))
+  const slots = (scene.clips ?? []).filter(clip => !clip.stale).flatMap(clip => clipImageSlots(clip, resources))
+  const automatic = scene.shotReferenceKeys === undefined && slots.length === 0
+  const entries: { key?: string; name?: string; role?: VideoReferenceSlot['role'] }[] = scene.shotReferenceKeys === undefined && !automatic
+    ? slots
+    : (scene.shotReferenceKeys ?? sceneReferenceSelection(scene, shots, resources, new Map())).map(key => ({ key }))
+
+  const unique = new Set<string>()
+  return { automatic, images: entries.flatMap(entry => {
+    const key = entry.key && (formerKeys.get(entry.key) ?? entry.key)
+    const id = key ?? JSON.stringify([entry.role, entry.name])
+    if (unique.has(id)) return []
+    unique.add(id)
+    const item = key ? catalog.get(key) : undefined
+    const reference = key ? resources.references[key] : undefined
+    return [{ id, name: item?.name ?? entry.name ?? reference?.name ?? 'ภาพอ้างอิง', role: item?.role ?? entry.role, reference }]
+  }) }
 }

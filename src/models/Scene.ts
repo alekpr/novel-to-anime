@@ -56,6 +56,8 @@ const sceneSchema = new Schema({
   dramaBeat: {
     type: new Schema({
       timingOnly: Boolean,
+      adaptedTiming: Boolean,
+      adaptationNote: String,
       manualInsert: Boolean,
       sourceTimeJump: Boolean,
       entry: String,

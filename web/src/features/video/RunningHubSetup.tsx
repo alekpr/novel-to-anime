@@ -1,11 +1,11 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
+import { Icon } from '../../components/Icon'
 import { appSettingsKey } from '../../hooks/useAppSettings'
 import { runningHubApi, runningHubMessage, runningHubSettingsKey } from './runningHubApi'
 import type { RunningHubSettings } from './runningHubApi'
 
-const button = 'rounded-lg border px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-40'
-const control = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm'
+const control = 'w-full min-w-0 rounded-xl border border-divider bg-gray-50 px-3 py-2 text-sm'
 
 export function RunningHubConnection({ settings }: { settings?: RunningHubSettings }) {
   const connected = settings?.connection === 'connected'
@@ -64,7 +64,7 @@ export function RunningHubSetup({ settings, onClose }: { settings?: RunningHubSe
 
   return (
     <dialog ref={ref} aria-labelledby="runninghub-setup-title"
-      className="m-auto w-11/12 max-w-lg rounded-xl border border-slate-200 bg-white text-slate-900 shadow-xl backdrop:bg-black/50"
+      className="m-auto w-11/12 max-w-lg rounded-2xl bg-white text-ink shadow-xl backdrop:bg-black/55"
       onCancel={event => { event.preventDefault(); if (!busy) onClose() }}>
       <form className="space-y-4 p-5 sm:p-6" onSubmit={event => {
         event.preventDefault()
@@ -93,13 +93,16 @@ export function RunningHubSetup({ settings, onClose }: { settings?: RunningHubSe
           <p role={settings.connection === 'failed' ? 'alert' : undefined} className="text-sm text-amber-800">{settings.connectionMessage}</p>
         )}
         {error && <p role="alert" className="text-sm text-red-700">{runningHubMessage(error, 'ตั้งค่า RunningHub ไม่สำเร็จ')}</p>}
-        <div className="flex flex-wrap justify-end gap-2">
-          <button type="button" className={button} disabled={busy} onClick={onClose}>ปิด</button>
-          <button type="button" className={button} disabled={busy || !canTest} onClick={() => { save.reset(); test.mutate() }}>
+        <div className="flex flex-wrap justify-end gap-2 border-t border-divider/60 pt-3">
+          <button type="button" className="palette-action" data-tone="blue" disabled={busy} onClick={onClose}>
+            <Icon name="close" className="size-3.5" /> ปิด
+          </button>
+          <button type="button" className="palette-action" data-tone="periwinkle" disabled={busy || !canTest} onClick={() => { save.reset(); test.mutate() }}>
             {test.isPending ? 'กำลังทดสอบ…' : 'ทดสอบการเชื่อมต่อ'}
           </button>
           <button type="submit" disabled={busy || !canSave}
-            className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">
+            className="palette-action" data-tone="mint">
+            <Icon name="check" className="size-3.5" />
             {save.isPending ? 'กำลังบันทึก…' : 'บันทึก'}
           </button>
         </div>
