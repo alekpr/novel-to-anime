@@ -41,10 +41,10 @@ export function AddCharacterOutfit({ characterName, onSave, onClose }: {
       </fieldset>
       {save.error && <p role="alert" className="text-xs text-red-700">{save.error.message}</p>}
       <div className="flex gap-2">
-        <button type="submit" disabled={!canSave} className="rounded bg-purple-700 px-3 py-1.5 text-sm text-white disabled:opacity-40">
+        <button data-action="confirm" type="submit" disabled={!canSave} className="rounded px-3 py-1.5 text-sm disabled:opacity-40">
           {save.isPending ? 'กำลังบันทึก…' : 'บันทึกชุด'}
         </button>
-        <button type="button" disabled={save.isPending} onClick={onClose} className="rounded border px-3 py-1.5 text-sm">ยกเลิก</button>
+        <button data-action="secondary" type="button" disabled={save.isPending} onClick={onClose} className="rounded px-3 py-1.5 text-sm">ยกเลิก</button>
       </div>
     </form>
   )

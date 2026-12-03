@@ -9,7 +9,7 @@ import { episodesApi, projectsApi } from '../../lib/api'
 import type { Episode, Job, Project, Scene } from '../../lib/api'
 import { NewProjectDialog } from './NewProjectDialog'
 import { RenameProjectDialog } from './RenameProjectDialog'
-import { deleteImageWorkspace } from '../images/imageResourceStore'
+import { chooseResourceDeletionParent, deleteImageWorkspace, getWorkspace, removeResourceFolder } from '../images/imageResourceStore'
 
 const EP_STATUS_LABEL: Record<string, string> = {
   ingested: 'นำเข้าแล้ว',
@@ -51,9 +51,28 @@ function ProjectMark({ small = false }: { small?: boolean }) {
 function DeleteProjectDialog({ project, onClose }: { project: Project; onClose: () => void }) {
   const qc = useQueryClient()
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const [deleteResources, setDeleteResources] = useState(false)
+  const [parent, setParent] = useState<FileSystemDirectoryHandle | null>(null)
+  const [folderError, setFolderError] = useState('')
+  const [projectDeleted, setProjectDeleted] = useState(false)
+  const { data: workspace, isLoading: workspaceLoading } = useQuery({
+    queryKey: ['project-resource-folder', project._id], queryFn: () => getWorkspace(project._id),
+  })
   const deleteProject = useMutation({
-    mutationFn: () => projectsApi.delete(project._id),
-    onSuccess: async () => {
+    mutationFn: async () => {
+      await projectsApi.delete(project._id)
+      if (deleteResources && parent && workspace) {
+        try { await removeResourceFolder(parent, workspace) }
+        catch { return { folderFailed: true } }
+      }
+      return { folderFailed: false }
+    },
+    onSuccess: async ({ folderFailed }) => {
+      if (folderFailed) {
+        setProjectDeleted(true)
+        setFolderError('ลบโปรเจกต์แล้ว แต่ลบโฟลเดอร์ Resources ไม่สำเร็จ ไฟล์ยังอยู่ในเครื่อง กรุณาลบโฟลเดอร์เองหากต้องการ')
+        return
+      }
       try {
         await deleteImageWorkspace(project._id)
       } catch (error) {
@@ -89,6 +108,24 @@ function DeleteProjectDialog({ project, onClose }: { project: Project; onClose: 
   const error = deleteProject.error
   const errorMessage = isAxiosError<{ error?: string }>(error) ? error.response?.data?.error : undefined
 
+  function closeDialog() {
+    if (projectDeleted) {
+      void qc.invalidateQueries({ queryKey: ['projects'] })
+      void deleteImageWorkspace(project._id)
+    }
+    onClose()
+  }
+
+  async function selectParent() {
+    if (!workspace) return
+    setFolderError('')
+    try { setParent(await chooseResourceDeletionParent(project._id, workspace)) }
+    catch (error) {
+      setParent(null)
+      if (!(error instanceof DOMException && error.name === 'AbortError')) setFolderError(error instanceof Error ? error.message : 'เลือกโฟลเดอร์ไม่สำเร็จ')
+    }
+  }
+
   useEffect(() => {
     const dialog = dialogRef.current
     dialog?.showModal()
@@ -103,7 +140,7 @@ function DeleteProjectDialog({ project, onClose }: { project: Project; onClose: 
       aria-describedby="delete-project-description"
       onCancel={event => {
         event.preventDefault()
-        if (!deleteProject.isPending) onClose()
+        if (!deleteProject.isPending) closeDialog()
       }}
       className="m-auto w-11/12 max-w-md rounded-xl bg-white p-6 text-gray-900 shadow-xl backdrop:bg-black/50"
     >
@@ -112,7 +149,7 @@ function DeleteProjectDialog({ project, onClose }: { project: Project; onClose: 
         className="space-y-4"
         onSubmit={event => {
           event.preventDefault()
-          if (!deleteProject.isPending) deleteProject.mutate()
+          if (!deleteProject.isPending && !projectDeleted && (!deleteResources || !!parent)) deleteProject.mutate()
         }}
       >
         <h2 id="delete-project-title" className="text-lg font-semibold">ลบโปรเจกต์นี้ถาวร?</h2>
@@ -120,28 +157,40 @@ function DeleteProjectDialog({ project, onClose }: { project: Project; onClose: 
           การลบ <strong>“{project.title}”</strong> จะลบทุกตอน ตัวละคร ซีน ช็อต พรอมป์
           และไฟล์ของโปรเจกต์ที่เก็บในแอป การลบนี้ย้อนคืนไม่ได้
         </p>
+        {!projectDeleted && <fieldset disabled={deleteProject.isPending || workspaceLoading} className="space-y-3">
+          <legend className="mb-2 text-sm font-semibold">โฟลเดอร์ Resources ในเครื่อง</legend>
+          <label className="flex items-start gap-2 text-sm"><input type="radio" name="resources" checked={!deleteResources} onChange={() => { setDeleteResources(false); setFolderError('') }} />เก็บโฟลเดอร์และไฟล์ไว้</label>
+          <label className="flex items-start gap-2 text-sm"><input type="radio" name="resources" checked={deleteResources} disabled={!workspace} onChange={() => setDeleteResources(true)} />ลบโฟลเดอร์ Resources ทั้งหมดถาวร</label>
+          {!workspace && !workspaceLoading && <p className="text-xs text-gray-500">ไม่มีโฟลเดอร์ Resources ที่เชื่อมไว้ในเบราว์เซอร์นี้</p>}
+          {deleteResources && workspace && <div className="space-y-2 text-sm">
+            <p>ลบทั้งโฟลเดอร์ “{workspace.folder.name}” รวมไฟล์และโฟลเดอร์ย่อยทั้งหมด ไม่สามารถย้อนคืนได้ รูปที่อยู่นอกโฟลเดอร์นี้จะไม่ถูกลบ</p>
+            <button data-action="secondary" type="button" onClick={() => void selectParent()} className="px-3 py-1.5 text-xs font-medium">{parent ? 'เลือกตำแหน่งใหม่' : 'เลือกโฟลเดอร์แม่เพื่อยืนยัน'}</button>
+            {parent && <p className="text-xs text-green-700">ตรวจสอบตำแหน่งโฟลเดอร์แล้ว</p>}
+          </div>}
+        </fieldset>}
+        {folderError && <p role="alert" className="rounded bg-red-50 p-2 text-sm text-red-800">{folderError}</p>}
         {error && (
           <p role="alert" className="rounded bg-red-50 p-2 text-sm text-red-800">
             {errorMessage ?? 'ลบโปรเจกต์ไม่สำเร็จ กรุณาลองใหม่'}
           </p>
         )}
         <div className="flex flex-wrap justify-end gap-2">
-          <button
+          <button data-action="secondary"
             type="button"
             autoFocus
-            onClick={onClose}
+            onClick={closeDialog}
             disabled={deleteProject.isPending}
-            className="rounded border px-4 py-2 text-sm hover:bg-gray-50 disabled:opacity-40"
+            className="rounded px-4 py-2 text-sm disabled:opacity-40"
           >
-            ยกเลิก
+            {projectDeleted ? 'ปิด' : 'ยกเลิก'}
           </button>
-          <button
+          {!projectDeleted && <button data-action="danger"
             type="submit"
-            disabled={deleteProject.isPending}
-            className="rounded bg-red-700 px-4 py-2 text-sm text-white hover:bg-red-800 disabled:opacity-50"
+            disabled={deleteProject.isPending || workspaceLoading || (deleteResources && !parent)}
+            className="rounded px-4 py-2 text-sm disabled:opacity-50"
           >
             {deleteProject.isPending ? 'กำลังลบ…' : 'ยืนยันลบโปรเจกต์'}
-          </button>
+          </button>}
         </div>
       </form>
     </dialog>
@@ -182,7 +231,7 @@ function ProjectCard({ project, expanded, onToggle }: { project: Project; expand
   const newEpisode = `/projects/${project._id}/ep/new`
   const latest = episodes.at(-1)
   const sourceLabel = project.storySource?.mode === 'story' ? 'เรื่องเต็ม' : project.storySource?.mode === 'outline' ? 'โครงเรื่อง' : 'ใส่ตอนเอง'
-  const menuItem = 'block w-full rounded-full px-3 py-2 text-left text-sm hover:bg-slate-50 focus-visible:bg-indigo-50'
+  const menuItem = 'flex min-h-10 w-full items-center gap-2.5 px-3 py-2 text-left text-sm font-medium'
 
   function openAction(next: 'rename' | 'delete') {
     if (menu.current) {
@@ -194,12 +243,14 @@ function ProjectCard({ project, expanded, onToggle }: { project: Project; expand
 
   return (
     <article className="rounded-2xl border border-divider bg-white">
-      <div className="grid gap-3 px-4 py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-5 sm:px-6 sm:py-5">
-        <div className="flex min-w-0 items-center gap-3.5">
+      <div className="flex items-center gap-1 px-3 sm:px-4">
+        <button type="button" onClick={onToggle} aria-expanded={expanded}
+          aria-controls={`project-episodes-${project._id}`} disabled={project.deletionPending}
+          className="prompt-panel-toggle flex min-w-0 flex-1 items-center gap-3.5 rounded-xl px-1 py-4 text-left transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 sm:px-2 sm:py-5">
           <ProjectMark />
-          <div className="min-w-0">
-            <h3 className="break-words text-base font-semibold text-slate-900 sm:text-lg">{project.title}</h3>
-            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-600">
+          <span className="min-w-0 flex-1">
+            <span className="block break-words text-base font-semibold text-slate-900 sm:text-lg">{project.title}</span>
+            <span className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-600">
               {project.deletionPending
                 ? <span className="text-red-700">การลบยังไม่เสร็จ</span>
                 : <>
@@ -210,22 +261,16 @@ function ProjectCard({ project, expanded, onToggle }: { project: Project; expand
                     <time dateTime={project.createdAt}>{new Date(project.createdAt).toLocaleDateString('th-TH', { dateStyle: 'medium' })}</time>
                     {project.genre && <span className="max-w-full break-words rounded-md bg-slate-100 px-1.5 py-0.5 text-slate-700">{project.genre}</span>}
                   </>}
-            </div>
-          </div>
-        </div>
-        <div className="flex items-center gap-2 pl-[3.875rem] sm:pl-0">
+            </span>
+          </span>
+          <Icon name={expanded ? 'chevronUp' : 'chevronDown'} className="size-5 shrink-0 text-slate-500" />
+        </button>
+        <div className="flex shrink-0 items-center gap-2">
           {project.deletionPending ? (
-            <button type="button" onClick={() => setAction('delete')}
-              className="rounded-xl border border-red-200 px-3.5 py-2 text-sm font-medium text-red-700 hover:bg-red-50">ลบต่อ</button>
+            <button data-action="danger" type="button" onClick={() => setAction('delete')}
+              className="rounded-xl px-3.5 py-2 text-sm font-medium">ลบต่อ</button>
           ) : (
             <>
-              {latest
-                ? <button type="button" onClick={onToggle} aria-expanded={expanded}
-                    className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50 px-3.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-100">
-                    {expanded ? 'ซ่อนตอน' : 'ดูตอนทั้งหมด'} <Icon name={expanded ? 'chevronUp' : 'chevronDown'} />
-                  </button>
-                : <Link to={newEpisode}
-                    className="inline-flex min-h-10 items-center rounded-full border border-indigo-100 bg-indigo-50 px-3.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-100">+ เพิ่มตอน</Link>}
               <details
                 ref={menu}
                 className="relative"
@@ -240,17 +285,15 @@ function ProjectCard({ project, expanded, onToggle }: { project: Project; expand
                   }
                 }}
               >
-                <summary aria-label={`จัดการโปรเจกต์ ${project.title}`}
-                  className="grid size-10 cursor-pointer list-none place-items-center rounded-full border border-slate-200 text-xl leading-none text-slate-700 hover:bg-slate-100 [&::-webkit-details-marker]:hidden">⋯</summary>
-                <div className="absolute right-0 z-20 mt-2 grid w-44 gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
-                  {latest && <>
-                    <Link to={episodeHref(project, latest)} className={menuItem}>เปิดตอนล่าสุด</Link>
-                    <Link to={newEpisode} className={menuItem}>เพิ่มตอน</Link>
-                    <div className="mx-2 border-t border-slate-100" />
-                  </>}
-                  <button type="button" onClick={() => openAction('rename')} className={menuItem}>เปลี่ยนชื่อโปรเจกต์</button>
-                  <button type="button" onClick={() => openAction('delete')}
-                    className={`${menuItem} text-red-700`}>ลบโปรเจกต์</button>
+                <summary data-action="secondary" aria-label={`จัดการโปรเจกต์ ${project.title}`}
+                  className="grid size-10 cursor-pointer list-none place-items-center rounded-full text-xl leading-none [&::-webkit-details-marker]:hidden">⋯</summary>
+                <div className="absolute right-0 z-20 mt-2 grid w-52 gap-1.5 rounded-2xl border border-divider bg-white p-2 shadow-xl">
+                  {latest && <Link data-action="secondary" to={episodeHref(project, latest)} className={menuItem}><Icon name="play" />เปิดตอนล่าสุด</Link>}
+                  <Link data-action="primary" to={newEpisode} className={menuItem}><Icon name="plus" />เพิ่มตอน</Link>
+                  <div className="mx-2 my-0.5 border-t border-divider" />
+                  <button data-action="secondary" type="button" onClick={() => openAction('rename')} className={menuItem}><Icon name="pencil" />เปลี่ยนชื่อโปรเจกต์</button>
+                  <button data-action="danger" type="button" onClick={() => openAction('delete')}
+                    className={menuItem}><Icon name="close" />ลบโปรเจกต์</button>
                 </div>
               </details>
             </>
@@ -258,9 +301,10 @@ function ProjectCard({ project, expanded, onToggle }: { project: Project; expand
         </div>
       </div>
 
-      {!project.deletionPending && expanded && episodes.length > 0 && (
-        <div className="rounded-b-2xl border-t border-slate-100 bg-slate-50/60">
-          {episodes.map(ep => <EpisodeRow key={ep._id} ep={ep} project={project} />)}
+      {!project.deletionPending && expanded && (
+        <div id={`project-episodes-${project._id}`} className="rounded-b-2xl border-t border-slate-100 bg-slate-50/60">
+          {episodes.length > 0 ? episodes.map(ep => <EpisodeRow key={ep._id} ep={ep} project={project} />)
+            : <p className="px-6 py-4 text-sm text-slate-600">{isLoading ? 'กำลังโหลดตอน…' : isError ? 'โหลดรายการตอนไม่สำเร็จ' : 'ยังไม่มีตอน เลือกเพิ่มตอนได้จากเมนูโปรเจกต์'}</p>}
         </div>
       )}
       {action === 'rename' && <RenameProjectDialog project={project} onClose={() => setAction(null)} />}
@@ -289,7 +333,7 @@ export function Dashboard() {
           <div className="flex shrink-0 items-center gap-2">
             <AiProviderBadge />
             <ThemeSwitcher />
-            <Link to="/settings" className="rounded-full px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100">ตั้งค่า</Link>
+            <Link data-action="secondary" to="/settings" className="rounded-full px-3 py-2 text-sm font-medium">ตั้งค่า</Link>
           </div>
         </div>
       </header>
@@ -300,8 +344,8 @@ export function Dashboard() {
             <h1 className="text-3xl font-semibold tracking-tight sm:text-5xl">โปรเจกต์</h1>
             {!isLoading && !isError && projects.length > 0 && <p className="mt-1.5 text-sm text-slate-600">{projects.length} โปรเจกต์</p>}
           </div>
-          <button type="button" onClick={() => setShowNew(true)}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl app-primary-action px-4 text-sm font-semibold shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2">
+          <button data-action="primary" type="button" onClick={() => setShowNew(true)}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl px-4 text-sm font-semibold shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2">
             <span aria-hidden="true" className="text-lg leading-none">+</span> สร้างโปรเจกต์
           </button>
         </div>
@@ -310,7 +354,7 @@ export function Dashboard() {
         {isError && (
           <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-800">
             <span>โหลดโปรเจกต์ไม่สำเร็จ</span>
-            <button type="button" onClick={() => { void refetch() }} className="font-semibold underline">ลองใหม่</button>
+            <button data-action="secondary" type="button" onClick={() => { void refetch() }} className="font-semibold action-inline">ลองใหม่</button>
           </div>
         )}
         {!isLoading && !isError && projects.length === 0 && (

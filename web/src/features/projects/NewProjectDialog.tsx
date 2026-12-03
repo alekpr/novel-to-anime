@@ -119,10 +119,10 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose: () => void; 
         )}
         <div className="sticky bottom-0 flex flex-wrap justify-end gap-2 border-t border-slate-100 bg-slate-50 px-5 py-4 sm:px-7">
           <AiWorkMinimizedButton embedded />
-          <button type="button" onClick={onClose} disabled={create.isPending}
-            className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium hover:bg-slate-100 disabled:opacity-50">ยกเลิก</button>
-          <button type="submit" disabled={!valid || create.isPending}
-            className="rounded-xl app-primary-action px-4 py-2.5 text-sm font-semibold disabled:opacity-50">
+          <button data-action="secondary" type="button" onClick={onClose} disabled={create.isPending}
+            className="rounded-xl px-4 py-2.5 text-sm font-medium disabled:opacity-50">ยกเลิก</button>
+          <button data-action="confirm" type="submit" disabled={!valid || create.isPending}
+            className="rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-50">
             {create.isPending ? 'กำลังสร้าง…' : mode === 'manual' ? 'สร้างโปรเจกต์' : 'สร้างโปรเจกต์และจัดตอน'}
           </button>
         </div>

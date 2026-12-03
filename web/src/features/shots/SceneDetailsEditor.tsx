@@ -128,13 +128,13 @@ export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mut
           )}
           <fieldset disabled={busy} className="min-w-0 space-y-3">
             <legend className="mb-3 text-sm font-semibold text-ink">ภาพอ้างอิงสำหรับ AI ({checked.length}/{MAX_REFERENCE_IMAGES})</legend>
-            <button type="button" role="switch" aria-checked={showAllReferences} aria-label="แสดงภาพอ้างอิงทุก EP"
+            <button data-action="secondary" type="button" role="switch" aria-checked={showAllReferences} aria-label="แสดงภาพอ้างอิงทุก EP"
               onClick={() => setShowAllReferences(current => !current)}
-              className="inline-flex items-center gap-1 rounded-lg border bg-gray-50 p-1 text-xs font-medium">
-              <span className={`rounded-md px-3 py-1.5 ${showAllReferences ? 'text-gray-500' : 'bg-blue-700 text-white'}`}>
+              className="inline-flex items-center gap-1 rounded-lg p-1 text-xs font-medium">
+              <span className={`rounded-md px-3 py-1.5 ${showAllReferences ? 'text-gray-500' : 'bg-(--palette-blue) text-[#17151f]'}`}>
                 เฉพาะ {episodeNumber === undefined ? 'EP นี้' : episodeLabel(episodeNumber)}
               </span>
-              <span className={`rounded-md px-3 py-1.5 ${showAllReferences ? 'bg-blue-700 text-white' : 'text-gray-500'}`}>ทั้งหมด</span>
+              <span className={`rounded-md px-3 py-1.5 ${showAllReferences ? 'bg-(--palette-blue) text-[#17151f]' : 'text-gray-500'}`}>ทั้งหมด</span>
             </button>
             {hiddenSelected > 0 && <p className="text-xs text-gray-600" role="status">ยังเลือกภาพจาก EP อื่นอยู่ {hiddenSelected} รูป กด “ทั้งหมด” เพื่อดูหรือยกเลิก</p>}
             {resources.isLoading && <p className="text-sm text-gray-500">กำลังโหลดภาพอ้างอิง…</p>}
@@ -187,21 +187,23 @@ export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mut
           </fieldset>
           {overrides.size > 0 && <p className="text-xs text-gray-600" role="status">ชุดของซีนจะอัปเดตตาม Ref ที่เลือกเมื่อบันทึก</p>}
           <div className="flex flex-wrap items-center gap-3">
-            <button type="button" onClick={() => saveReferences.mutate()}
+            <button data-action="confirm" type="button" onClick={() => saveReferences.mutate()}
               disabled={busy || resources.isLoading || (scene.shotReferenceKeys !== undefined && overrides.size === 0)}
-              className="bg-slate-100 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-slate-200 disabled:opacity-40">
+              className="px-3 py-1.5 text-sm font-medium disabled:opacity-40">
               {saveReferences.isPending ? 'กำลังบันทึก Ref…' : 'บันทึก Ref ของคลิป'}
             </button>
             <button type="button" disabled={busy || resources.isLoading || !feedback.trim() || !validDuration} onClick={() => {
               save.reset()
               suggest.mutate({ keys: checked, text: feedback.trim(), durationSec })
             }}
-              className="palette-action" data-tone="periwinkle">
+              className="action-button" data-action="primary">
               {suggest.isPending ? 'AI กำลังพิจารณาทั้งซีน…' : 'ให้ AI เสนอรายละเอียดทั้งซีน'}
             </button>
           </div>
           {saveReferences.isError && <p role="alert" className="text-sm text-red-700">{saveReferences.error.message}</p>}
-          {saveReferences.isSuccess && overrides.size === 0 && <p role="status" className="text-sm text-green-700">บันทึก Ref ของคลิปแล้ว</p>}
+          {saveReferences.isSuccess && overrides.size === 0 && <p role="status" className="text-sm text-green-700">
+            บันทึก Ref ของคลิปแล้ว สร้างหรืออัปเดตพรอมป์ในขั้น Data Prompt เพื่อใช้ Ref ที่เลือก
+          </p>}
           {suggest.isError && <p role="alert" className="text-sm text-red-700">{suggest.error.message}</p>}
         </section>
       )}
@@ -230,7 +232,7 @@ export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mut
             </details>
           ))}
           <button type="button" disabled={busy} onClick={() => save.mutate(proposal.revisionId)}
-            className="palette-action" data-tone="mint">
+            className="action-button" data-action="confirm">
             <Icon name="check" className="size-4" />
             {save.isPending ? 'กำลังบันทึก…' : 'บันทึกแผนช็อตทั้งซีน'}
           </button>

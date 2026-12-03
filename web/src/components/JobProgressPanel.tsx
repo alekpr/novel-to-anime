@@ -18,7 +18,7 @@ export function JobProgressPanel({ job, onDismiss }: Props) {
       <div className="flex justify-between items-start mb-2">
         <div className="font-medium text-sm">งาน {job.stage}</div>
         {(job.status === 'succeeded' || failed || cancelled) && (
-          <button aria-label="ปิด" onClick={onDismiss} className="text-gray-400 hover:text-gray-600 text-xs"><Icon name="close" /></button>
+          <button data-action="secondary" aria-label="ปิด" onClick={onDismiss} className="text-xs grid size-8 shrink-0 place-items-center"><Icon name="close" /></button>
         )}
       </div>
       <div className="w-full bg-gray-100 rounded-full h-2 mb-2">

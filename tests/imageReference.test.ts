@@ -211,7 +211,10 @@ describe("updating a prompt from an attached reference", () => {
       { sceneId: "scene-1", episodeId: "episode-1", sceneCode: "EP01-S02" },
       { sceneId: "scene-2", episodeId: "episode-2", sceneCode: "EP02-S04", error: "รออนุมัติช็อต" },
     ] });
-    const promptFilter = { projectId, clips: { $elemMatch: { videoPrompt: /\S/, "referenceSlots.resourceKey": key } } };
+    const promptFilter = { projectId, $or: [
+      { clips: { $elemMatch: { videoPrompt: /\S/, "referenceSlots.resourceKey": key } } },
+      { shotReferenceKeys: key, clips: { $elemMatch: { videoPrompt: /\S/, stale: true, "promptRevision.kind": { $ne: "manual" } } } },
+    ] };
     expect(findScenes).toHaveBeenCalledExactlyOnceWith(promptFilter);
     expect(markScenes).toHaveBeenCalledExactlyOnceWith({
       ...promptFilter, _id: { $in: ["scene-1", "scene-2"] },

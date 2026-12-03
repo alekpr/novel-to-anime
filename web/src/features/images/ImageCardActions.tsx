@@ -34,12 +34,11 @@ export function ImageCardActions({ label, prompt, slotKey, resources }: {
   return (
     <div className="mx-3 mt-auto mb-3 space-y-2 border-t border-divider/60 pt-2.5">
       <div className="flex flex-wrap gap-2">
-        <CopyPromptButton key={`${label}\u0000${prompt}`} label={`Prompt ${label}`} text={prompt} imagePrompt card />
-        <button type="button" aria-label={`${action} ${label}`} onClick={() => void handleImageAction()}
+        <CopyPromptButton key={`${label}\u0000${prompt}`} label={`Prompt ${label}`} text={prompt} card />
+        <button data-action={needsUpdate ? 'confirm' : 'secondary'} type="button" aria-label={`${action} ${label}`} onClick={() => void handleImageAction()}
           disabled={resources.isLoading || resources.busy !== null || updatingSlot || (needsUpdate && updatingRef) || !canAct}
           title={!canAct ? 'เลือกโฟลเดอร์งานภาพก่อน' : action}
-          className={`inline-flex min-h-9 flex-auto items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1.5 text-xs font-semibold disabled:opacity-40
-            ${refUpdated ? 'bg-slate-100 text-gray-700 hover:bg-slate-200' : 'app-primary-action'}`}>
+          className="inline-flex min-h-9 flex-auto items-center justify-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-[0.8125rem] font-semibold">
           <Icon name={actionIcon} className={`size-3.5 ${working ? 'motion-safe:animate-spin' : ''}`} />
           {updatingSlot ? 'กำลังอัปเดต…' : attaching ? 'กำลังเชื่อม…' : action}
         </button>

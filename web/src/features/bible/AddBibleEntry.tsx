@@ -85,9 +85,9 @@ export function AddBibleEntry({ episodeId, projectId, kind, onSaved, onCancel }:
       {dirty && !save.isPending && <p role="status" className="text-xs text-amber-800">ยังไม่ได้บันทึก · กดบันทึกรายการเพื่อเก็บการเปลี่ยนแปลง</p>}
       {save.isError && <p role="alert" className="text-sm text-red-700">{error ?? 'บันทึกรายการไม่สำเร็จ กรุณาลองอีกครั้ง'}</p>}
       <div className="flex gap-2">
-        <button type="submit" className="rounded-lg app-primary-action px-3 py-2 text-sm font-medium disabled:opacity-50"
+        <button data-action="confirm" type="submit" className="rounded-lg px-3 py-2 text-sm font-medium disabled:opacity-50"
           disabled={!name.trim() || save.isPending}>{save.isPending ? 'กำลังบันทึก…' : 'บันทึกรายการ'}</button>
-        <button type="button" onClick={onCancel} disabled={save.isPending} className="rounded-lg border px-3 py-2 text-sm">ยกเลิก</button>
+        <button data-action="secondary" type="button" onClick={onCancel} disabled={save.isPending} className="rounded-lg px-3 py-2 text-sm">ยกเลิก</button>
       </div>
     </form>
   )

@@ -47,11 +47,11 @@ export function RunningHubFootage({ projectId, episodeNumber, sceneCode, clipCod
         <div className="space-y-1 text-sm text-amber-800">
           <p>วิดีโอสร้างเสร็จแล้ว รอบันทึกลง Footages</p>
           {resources.folderName ? (
-            <button type="button" disabled={!!resources.busy} onClick={() => void resources.enableFootages()} className="font-medium underline disabled:opacity-40">
+            <button data-action="secondary" type="button" disabled={!!resources.busy} onClick={() => void resources.enableFootages()} className="font-medium disabled:opacity-40 action-inline">
               {resources.busy === 'footages' ? 'กำลังเปิดโฟลเดอร์…' : 'อนุญาตให้บันทึกใน Footages'}
             </button>
           ) : (
-            <button type="button" onClick={onImages} className="font-medium underline">เลือกโฟลเดอร์ใน Bible & Ref</button>
+            <button data-action="secondary" type="button" onClick={onImages} className="font-medium action-inline">เลือกโฟลเดอร์ใน Bible & Ref</button>
           )}
           {resources.error?.target === 'footages' && <p role="alert">{resources.error.message}</p>}
         </div>
@@ -60,7 +60,7 @@ export function RunningHubFootage({ projectId, episodeNumber, sceneCode, clipCod
       {footage.isError && (
         <p role="alert" className="text-sm text-red-700">
           {footage.error.message}{' '}
-          {ready && <button type="button" onClick={() => void footage.refetch()} className="font-medium underline">ลองบันทึกอีกครั้ง</button>}
+          {ready && <button data-action="secondary" type="button" onClick={() => void footage.refetch()} className="font-medium action-inline">ลองบันทึกอีกครั้ง</button>}
         </p>
       )}
       {footage.data && (

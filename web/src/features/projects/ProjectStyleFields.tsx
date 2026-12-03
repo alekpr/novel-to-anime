@@ -23,12 +23,10 @@ export function ProjectStyleFields({ value, onChange }: {
         <div id={ratioLabelId} className="block text-xs font-medium text-gray-600 mb-1">Aspect Ratio</div>
         <div role="group" aria-labelledby={ratioLabelId} className="flex flex-wrap gap-2">
           {ASPECT_RATIOS.map(r => (
-            <button key={r} type="button"
+            <button data-action="select" key={r} type="button"
               aria-pressed={ratio === r}
               onClick={() => update("aspectRatio", r)}
-              className={`px-3 py-1.5 rounded border text-sm font-mono ${
-                ratio === r ? 'app-primary-action' : 'border-gray-300 hover:bg-gray-50'
-              }`}>
+              className="px-3 py-1.5 text-sm font-mono">
               {r}
             </button>
           ))}

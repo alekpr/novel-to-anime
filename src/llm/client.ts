@@ -49,8 +49,8 @@ export class GeminiRequestError extends Error {
   }
 }
 
-function isGeminiNative(): boolean {
-  return config.llm.provider === "gemini";
+function isGeminiNative(provider = config.llm.provider): boolean {
+  return provider === "gemini";
 }
 
 function reportOpenAIError(error: unknown): never {
@@ -206,18 +206,19 @@ export async function callGeminiDiagnose(model: string, apiKey: string, userText
 export async function callStructured<T extends z.ZodTypeAny>(
   opts: CallStructuredOpts<T>
 ): Promise<StructuredResult<z.infer<T>>> {
-  const useOpenAI = config.llm.provider === "openai";
-  const selected = opts.image ? config.llm.vision : config.llm;
+  const llm = config.llm;
+  const useOpenAI = llm.provider === "openai";
+  const selected = opts.image ? llm.vision : llm;
   const maxRetries = opts.maxRetries ?? 2;
-  const useGeminiNative = !useOpenAI && (!!opts.image || isGeminiNative());
+  const useGeminiNative = !useOpenAI && (!!opts.image || isGeminiNative(llm.provider));
   if (!selected.apiKey) {
     throw new LLMRequestError(503, useOpenAI ? "ตั้งค่า OPENAI_API_KEY ที่เซิร์ฟเวอร์ก่อนใช้งาน" : "ตั้งค่า API Key ของ AI ก่อนใช้งาน");
   }
   checkAiCancellation();
-  const preferredModel = opts.model ?? (opts.image && config.llm.provider === "deepseek" ? undefined : await readLlmModelPreference());
+  const preferredModel = opts.model ?? (opts.image && llm.provider === "deepseek" ? undefined : await readLlmModelPreference(llm.provider));
   const model = preferredModel ?? selected.model;
   const client = useGeminiNative ? null : new OpenAI({
-    baseURL: config.llm.baseUrl,
+    baseURL: llm.baseUrl,
     apiKey: selected.apiKey,
     ...(useOpenAI && { timeout: 180_000, maxRetries: 0 }),
   });
@@ -259,7 +260,7 @@ export async function callStructured<T extends z.ZodTypeAny>(
         // retry 1: novelInSystem (bypasses promptFeedback filter on user turn)
         console.warn(`[Gemini] ${r.blocked} — retrying with novelInSystem=true`);
         const r1b = await callGeminiNative({
-          model, apiKey: config.llm.apiKey,
+          model, apiKey: llm.apiKey,
           system, user: userContent,
           maxTokens: currentMaxTokens, temperature: opts.temperature ?? 0.2,
           novelInSystem: true,
@@ -274,7 +275,7 @@ export async function callStructured<T extends z.ZodTypeAny>(
           const fallbackModel = "gemini-3.5-flash";
           console.warn(`[Gemini] still blocked — retrying with fallback model ${fallbackModel} + novelInSystem`);
           const r2 = await callGeminiNative({
-            model: fallbackModel, apiKey: config.llm.apiKey,
+            model: fallbackModel, apiKey: llm.apiKey,
             system, user: userContent,
             maxTokens: currentMaxTokens, temperature: opts.temperature ?? 0.2,
             novelInSystem: true,
@@ -366,10 +367,11 @@ export async function callText(opts: {
   temperature?: number;
 }): Promise<string> {
   checkAiCancellation();
-  const model = opts.model ?? await readLlmModelPreference() ?? config.llm.model;
-  if (isGeminiNative()) {
+  const llm = config.llm;
+  const model = opts.model ?? await readLlmModelPreference(llm.provider) ?? llm.model;
+  if (isGeminiNative(llm.provider)) {
     const r = await callGeminiNative({
-      model, apiKey: config.llm.apiKey,
+      model, apiKey: llm.apiKey,
       system: opts.system, user: opts.user,
       maxTokens: opts.maxTokens ?? 16000,
       temperature: opts.temperature ?? 0.2,
@@ -377,7 +379,7 @@ export async function callText(opts: {
     });
     if (r.blocked) {
       const r2 = await callGeminiNative({
-        model, apiKey: config.llm.apiKey,
+        model, apiKey: llm.apiKey,
         system: opts.system, user: opts.user,
         maxTokens: opts.maxTokens ?? 16000,
         temperature: opts.temperature ?? 0.2,
@@ -390,8 +392,8 @@ export async function callText(opts: {
     checkAiCancellation();
     return r.text;
   }
-  const useOpenAI = config.llm.provider === "openai";
-  const client = new OpenAI({ baseURL: config.llm.baseUrl, apiKey: config.llm.apiKey,
+  const useOpenAI = llm.provider === "openai";
+  const client = new OpenAI({ baseURL: llm.baseUrl, apiKey: llm.apiKey,
     ...(useOpenAI && { timeout: 180_000, maxRetries: 0 }) });
   if (useOpenAI) {
     const result = await requestOpenAI(client, { model, system: opts.system, user: opts.user,

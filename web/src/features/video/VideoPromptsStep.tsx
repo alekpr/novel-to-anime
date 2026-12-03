@@ -46,7 +46,7 @@ function CopyButton({ text, label = 'Copy Prompt' }: { text: string; label?: str
   }
   return (
     <button type="button" onClick={() => void copy()} aria-label={label}
-      className="palette-action palette-action-small" data-tone="yellow">
+      className="action-button action-button-small" data-action="copy">
       <Icon name={status === 'copied' ? 'check' : 'copy'} className="size-3.5" />
       <span aria-live="polite">{status === 'copied' ? 'คัดลอกแล้ว' : status === 'error' ? 'ลองคัดลอกอีกครั้ง' : label}</span>
     </button>
@@ -63,7 +63,7 @@ function DownloadButton({ text, filename }: { text: string; filename: string }) 
         a.href = url; a.download = filename; a.click()
         URL.revokeObjectURL(url)
       }}
-      className="palette-action palette-action-small" data-tone="blue"
+      className="action-button action-button-small" data-action="secondary"
       title={filename}
     >
       <Icon name="file" className="size-3.5" /> .md
@@ -123,7 +123,7 @@ function ClipPromptEditor({ scene, clip, resources, onImages }: { scene: Scene; 
         <span className="text-xs text-gray-500">{scene.dramaBeat ? 'MiniMax H3 · 9:16' : 'DY Prompt'}</span>
         <div className="flex flex-wrap gap-2">
           <button type="button" disabled={save.isPending}
-            className="palette-action palette-action-small min-w-36 justify-center" data-tone={draft ? 'blue' : 'periwinkle'}
+            className="action-button action-button-small min-w-36 justify-center" data-action="secondary"
             onClick={() => {
               if (draft) {
                 setDraft(undefined)
@@ -167,7 +167,7 @@ function ClipPromptEditor({ scene, clip, resources, onImages }: { scene: Scene; 
                 )
               })}
             </div>
-            <button type="button" onClick={onImages} className="mt-2 text-xs text-blue-700 underline">จัดการภาพใน Bible & Ref</button>
+            <button data-action="secondary" type="button" onClick={onImages} className="mt-2 text-xs action-inline">จัดการภาพใน Bible & Ref</button>
           </fieldset>
           <label htmlFor={promptId} className="sr-only">แก้ไขพรอมป์ {clip.clipCode}</label>
           <textarea id={promptId} value={draft.videoPrompt} rows={16} maxLength={100_000} spellCheck={false} autoFocus
@@ -183,12 +183,12 @@ function ClipPromptEditor({ scene, clip, resources, onImages }: { scene: Scene; 
             {save.error instanceof Error ? save.error.message : 'บันทึกพรอมป์ไม่สำเร็จ'}
           </p>}
           <div className="flex flex-wrap gap-2">
-            <button type="submit" disabled={!canSave} className="palette-action" data-tone="mint">
+            <button type="submit" disabled={!canSave} className="action-button" data-action="confirm">
               <Icon name="check" className="size-3.5" />
               {save.isPending ? 'กำลังบันทึก…' : 'บันทึกพรอมป์'}
             </button>
             <button type="button" disabled={save.isPending} onClick={() => setDraft(undefined)}
-              className="palette-action" data-tone="blue">ยกเลิก</button>
+              className="action-button" data-action="secondary">ยกเลิก</button>
           </div>
         </form>
       ) : (
@@ -213,7 +213,10 @@ function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings,
 
   const regen = useMutation({
     mutationFn: () => promptsApi.generateScene(scene._id),
-    onSuccess: () => refreshClipPrompts(qc, scene),
+    onSuccess: () => Promise.all([
+      refreshClipPrompts(qc, scene),
+      qc.invalidateQueries({ queryKey: ['episode-status', scene.episodeId] }),
+    ]),
   })
   const review = useMutation({
     mutationFn: ({ clipCode, passed, promptVersion }: { clipCode: string; passed: boolean; promptVersion: number }) =>
@@ -267,7 +270,7 @@ function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings,
                 <button key={clip.clipCode} type="button" aria-label={`ทำเครื่องหมายว่าผ่าน ${clip.clipCode}`} aria-pressed={passed}
                   disabled={review.isPending || regen.isPending}
                   onClick={() => review.mutate({ clipCode: clip.clipCode, passed: !passed, promptVersion })}
-                  className="palette-action palette-action-small" data-tone={passed ? 'mint' : 'blue'}>
+                  className="action-button action-button-small" data-action={passed ? 'confirm' : 'primary'}>
                   <Icon name={passed ? 'check' : 'circle'} className="size-3.5" />
                   {clips.length > 1 && <span className="mr-1 font-mono">{clip.clipCode.split('-').at(-1)}</span>}
                   {review.isPending && review.variables?.clipCode === clip.clipCode ? 'กำลังบันทึก…'
@@ -283,7 +286,20 @@ function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings,
         {updatingFromShots ? (
           <p role="status" className="text-sm text-blue-700">กำลังอัปเดต Video Prompt จากช็อตที่อนุมัติ…</p>
         ) : savedClips.some(clip => clip.stale && clip.videoPrompt) && (
-          <p className="text-sm text-amber-800">ข้อมูลซีนหรือภาพอ้างอิงเปลี่ยนแล้ว กรุณาตรวจสถานะพรอมป์ของซีนนี้</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-sm text-amber-800">{scene.dramaBeat && !scene.shotsApproved
+              ? 'ข้อมูลซีนเปลี่ยนแล้ว กรุณาอนุมัติช็อตในขั้น Shots เพื่ออัปเดตพรอมป์'
+              : 'ข้อมูลซีนหรือ Ref เปลี่ยนแล้ว อัปเดตพรอมป์เพื่อใช้ภาพที่บันทึกล่าสุด'}</p>
+            {!hasPrompts && (!scene.dramaBeat || scene.shotsApproved) && (
+              <button type="button" disabled={regen.isPending}
+                onClick={() => { if (confirm(`อัปเดตพรอมป์ทั้งซีน ${sceneCode} จากข้อมูลล่าสุด?`)) regen.mutate() }}
+                className="action-button action-button-small" data-action="primary">
+                <Icon name="refresh" className={`size-3.5 ${regen.isPending ? 'motion-safe:animate-spin' : ''}`} />
+                {regen.isPending ? 'กำลังอัปเดต…' : 'อัปเดตพรอมป์'}
+              </button>
+            )}
+            {!hasPrompts && regen.isError && <p role="alert" className="text-xs text-red-600">{regen.error.message}</p>}
+          </div>
         )}
         {savedClips.length === 0 && !updatingFromShots && (
           <div className="flex items-center gap-3">
@@ -321,7 +337,7 @@ function SceneVideoPanel({ scene, projectId, episodeNumber, resources, settings,
                       <button type="button" title="สร้างพรอมป์ใหม่ทั้งซีน"
                         onClick={() => { if (confirm(`Regenerate video prompt ทั้งซีน ${sceneCode}?`)) regen.mutate() }}
                         disabled={regen.isPending}
-                        className="palette-action palette-action-small" data-tone="peach">
+                        className="action-button action-button-small" data-action="primary">
                         <Icon name="refresh" className={`size-3.5 ${regen.isPending ? 'motion-safe:animate-spin' : ''}`} />
                         {regen.isPending ? 'กำลัง regenerate…' : 'Regenerate Prompt'}
                       </button>
@@ -451,14 +467,14 @@ function CueCard({ cue, episodeId, isGemini }: { cue: MusicCue; episodeId: strin
                   href={`https://aistudio.google.com/generate-music`}
                   target="_blank" rel="noopener noreferrer"
                   onClick={() => navigator.clipboard.writeText(cue.prompt)}
-                  className="palette-action palette-action-small rounded-full" data-tone="blue"
+                  className="action-button action-button-small rounded-full" data-action="secondary"
                   title="คัดลอก prompt แล้วเปิด AI Studio (Lyria 3 Pro)"
                 >
                   Open Lyria
                 </a>
                 <button type="button" onClick={() => generate.mutate()} disabled={generate.isPending || !isGemini}
-                  className="palette-action palette-action-small" data-tone="periwinkle"
-                  title={!isGemini ? 'ต้องตั้ง LLM_PROVIDER=gemini' : undefined}>
+                  className="action-button action-button-small" data-action="primary"
+                  title={!isGemini ? 'เลือก Gemini ใน Settings ก่อนใช้งาน' : undefined}>
                   {generate.isPending ? 'generating…' : 'Generate'}
                 </button>
               </div>
@@ -505,7 +521,7 @@ function EpisodeBgmPanel({ episodeId }: { episodeId: string }) {
           <p className="mt-0.5 text-sm text-gray-600">วิเคราะห์ทุก scene รวมกัน — AI แนะนำว่าควรมีกี่ cue และ scene ไหนรวมกันได้</p>
         </div>
         <button type="button" onClick={() => analyze.mutate()} disabled={analyze.isPending}
-          className="palette-action" data-tone={analysis ? 'peach' : 'periwinkle'}>
+          className="action-button" data-action="primary">
           <Icon name={analyze.isPending || analysis ? 'refresh' : 'play'} className={`size-3.5 ${analyze.isPending ? 'motion-safe:animate-spin' : ''}`} />
           {analyze.isPending ? 'กำลังวิเคราะห์…' : analysis ? 'Analyze ใหม่' : 'Analyze Episode BGM'}
         </button>
@@ -546,7 +562,7 @@ function BgmPanel({ scene }: { scene: Scene }) {
           <p className="text-xs text-slate-500">{scene.totalDurationSec ? `${scene.totalDurationSec}s` : ''} · {scene.shotCount ?? 0} shots</p>
         </div>
         <button type="button" onClick={() => generate.mutate()} disabled={generate.isPending}
-          className="palette-action" data-tone={prompt ? 'peach' : 'blue'}>
+          className="action-button" data-action="primary">
           <Icon name={prompt || generate.isPending ? 'refresh' : 'plus'} className="size-3.5" />
           {generate.isPending ? 'กำลัง generate…' : prompt ? 'Regenerate' : 'Generate BGM Prompt'}
         </button>
@@ -623,7 +639,7 @@ function SpeakerBlock({ speaker, lines, sceneId }: {
                 ? <audio controls src={result.filePath} className="h-6 w-32 shrink-0" />
                 : speaker.voiceId && (
                   <button type="button" aria-label={`สร้างเสียงช็อต ${line.shotNum}`} onClick={() => genLine.mutate()} disabled={genLine.isPending}
-                    className="palette-action palette-action-small" data-tone="blue">
+                    className="action-button action-button-small" data-action="primary">
                     {genLine.isPending ? '…' : <Icon name="play" className="size-3.5" />}
                   </button>
                 )
@@ -636,7 +652,7 @@ function SpeakerBlock({ speaker, lines, sceneId }: {
       {/* Generate all button */}
       {speaker.voiceId && (
         <button type="button" onClick={() => genAll.mutate()} disabled={genAll.isPending}
-          className="palette-action" data-tone="periwinkle">
+          className="action-button" data-action="primary">
           {genAll.isPending ? 'กำลัง generate…' : 'Generate ทุก line ของ ' + speaker.name}
         </button>
       )}
@@ -721,6 +737,7 @@ function AutoGenQueue({ scenes, projectId, resources, settings, episodeId }: {
   const currentSend = useRef<ReturnType<typeof runningHubApi.send> | null>(null)
   const queueWork = {
     label: 'RunningHub กำลังสร้างวิดีโอจากคิว',
+    cancelLabel: 'ยกเลิกคิว',
     cancel: async () => {
       abortRef.current = true
       const result = await currentSend.current?.catch(() => undefined)
@@ -757,6 +774,7 @@ function AutoGenQueue({ scenes, projectId, resources, settings, episodeId }: {
         const label = `${scene.sceneCode} · ${clip.clipCode}`
         statuses[clip.clipCode] = 'sending'
         setProgress(p => ({ ...p, current: label, statuses: { ...statuses } }))
+        const releaseClip = runningHubApi.trackQueuedClip(scene._id, clip.clipCode)
         try {
           const body = await buildSendFormData(clip, projectId, resources)
           if (abortRef.current) break
@@ -772,6 +790,7 @@ function AutoGenQueue({ scenes, projectId, resources, settings, episodeId }: {
           statuses[clip.clipCode] = abortRef.current ? 'pending' : 'error'
         } finally {
           currentSend.current = null
+          releaseClip()
         }
         setProgress(p => ({ ...p, done: i + 1, statuses: { ...statuses } }))
         void qc.invalidateQueries({ queryKey: runningHubCountsKey(episodeId) })
@@ -799,18 +818,18 @@ function AutoGenQueue({ scenes, projectId, resources, settings, episodeId }: {
         <p className="text-base font-semibold text-ink">Auto Generate Queue</p>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={toggleAll} aria-pressed={allSelected}
-            className="palette-action" data-tone="blue">
+            className="action-button" data-action="select">
             {allSelected ? 'ยกเลิกทั้งหมด' : 'เลือกทั้งหมด'}
           </button>
           <button type="button" onClick={start}
             disabled={running || !queue.length || !configured}
-            className="palette-action" data-tone="periwinkle">
+            className="action-button" data-action="primary">
             <Icon name={running ? 'refresh' : 'play'} className={`size-3.5 ${running ? 'motion-safe:animate-spin' : ''}`} />
             {running ? `กำลัง gen… (${progress.done}/${progress.total})` : `Generate ${queue.length} clips`}
           </button>
           {running && (
             <button type="button" onClick={() => void confirmAiCancellation([queueWork])}
-              className="palette-action" data-tone="coral"><Icon name="close" className="size-3.5" /> หยุด</button>
+              className="action-button" data-action="danger"><Icon name="close" className="size-3.5" /> หยุด</button>
           )}
         </div>
       </div>
@@ -843,8 +862,17 @@ function AutoGenQueue({ scenes, projectId, resources, settings, episodeId }: {
             <span>{progress.current || (progress.done === progress.total ? 'เสร็จแล้ว' : '')}</span>
             <span>{pct}% ({progress.done}/{progress.total})</span>
           </div>
-          <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
-            <div className="h-full rounded-full bg-blue-500 transition-all duration-500" style={{ width: `${pct}%` }} />
+          <div role="progressbar" aria-label="ความคืบหน้าคิวสร้างวิดีโอ"
+            aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done}
+            aria-valuetext={`เสร็จ ${progress.done} จาก ${progress.total} คลิป`}
+            className="relative h-3 w-full overflow-hidden rounded-full bg-slate-900/60">
+            <div className="h-full rounded-full bg-(--palette-mint) transition-all duration-500" style={{ width: `${pct}%` }} />
+            {running && progress.done < progress.total && (
+              <div aria-hidden="true" className="absolute inset-y-0 overflow-hidden"
+                style={{ left: `${pct}%`, right: 0 }}>
+                <div className="h-full w-1/3 rounded-full bg-(--palette-yellow) motion-safe:animate-[indeterminate_1.6s_ease-in-out_infinite]" />
+              </div>
+            )}
           </div>
           {/* Per-clip status dots */}
           <div className="flex flex-wrap gap-1.5">
@@ -919,13 +947,13 @@ export function VideoPromptsStep({ episodeId, episodeNumber, projectId, resource
         </div>
         <div className="flex flex-wrap items-center gap-2 border-t border-divider/60 pt-3">
           <button type="button" disabled={settings.isLoading} onClick={() => setShowSetup(true)}
-            className="palette-action" data-tone="blue">
+            className="action-button" data-action="secondary">
             <Icon name="settings" className="size-4" /> Setup RunningHub
           </button>
           <button type="button" onClick={() => subtitles.mutate()}
             disabled={!resources.folderName || resources.isLoading || !!resources.busy || isLoading ||
               !scenes.length || updatingRef || approvingScenes.length > 0 || subtitles.isPending}
-            className="palette-action" data-tone="mint">
+            className="action-button" data-action="primary">
             <Icon name={subtitles.isPending ? 'refresh' : 'file'} className={`size-4 ${subtitles.isPending ? 'motion-safe:animate-spin' : ''}`} />
             {subtitles.isPending ? 'กำลังส่งออกซับไตเติล…' : 'Export Subtitle (.srt)'}
           </button>
@@ -934,7 +962,7 @@ export function VideoPromptsStep({ episodeId, episodeNumber, projectId, resource
 
       {visible && !resources.folderName && !resources.isLoading && (
         <p className="text-sm text-slate-600">
-          <button type="button" onClick={onImages} className="font-medium text-blue-700 underline">เลือกโฟลเดอร์ใน Bible & Ref</button>{' '}
+          <button data-action="secondary" type="button" onClick={onImages} className="font-medium action-inline">เลือกโฟลเดอร์ใน Bible & Ref</button>{' '}
           เพื่อบันทึกไฟล์ซับไตเติลลง Footages/{episodeFootageFolder(episodeNumber)}
         </p>
       )}
@@ -950,23 +978,23 @@ export function VideoPromptsStep({ episodeId, episodeNumber, projectId, resource
       {settings.isError && (
         <p role="alert" className="text-sm text-red-700">
           โหลดการตั้งค่า RunningHub ไม่สำเร็จ{' '}
-          <button type="button" className="underline" onClick={() => void settings.refetch()}>ลองอีกครั้ง</button>
+          <button data-action="secondary" type="button" className="action-inline" onClick={() => void settings.refetch()}>ลองอีกครั้ง</button>
         </p>
       )}
 
       {/* Tabs */}
       <div className="flex flex-wrap gap-2" role="group" aria-label="หมวดพรอมป์วิดีโอ">
         {([
-          { key: 'dy', label: 'DY Prompts', tone: 'periwinkle', icon: 'file' },
-          { key: 'bgm', label: 'BGM', tone: 'peach', icon: 'play' },
-          { key: 'dialogue', label: 'Dialogue', tone: 'yellow', icon: 'dialogue' },
+          { key: 'dy', label: 'DY Prompts', icon: 'file' },
+          { key: 'bgm', label: 'BGM', icon: 'play' },
+          { key: 'dialogue', label: 'Dialogue', icon: 'dialogue' },
         ] as const).map(t => (
           <button
             key={t.key}
             type="button"
             aria-pressed={tab === t.key}
             onClick={() => { if (tab !== t.key) changeAiTab(() => setTab(t.key)) }}
-            className="palette-action" data-tone={t.tone}
+            className="action-button" data-action="select"
           >
             <Icon name={t.icon} className="size-3.5" />
             {t.label}
@@ -989,7 +1017,7 @@ export function VideoPromptsStep({ episodeId, episodeNumber, projectId, resource
           {generationCounts.isError && (
             <p role="alert" className="text-sm text-red-700">
               โหลดจำนวนครั้งที่ Gen ไม่สำเร็จ{' '}
-              <button type="button" className="underline" onClick={() => void generationCounts.refetch()}>ลองอีกครั้ง</button>
+              <button data-action="secondary" type="button" className="action-inline" onClick={() => void generationCounts.refetch()}>ลองอีกครั้ง</button>
             </p>
           )}
           {scenes.map(sc => <SceneVideoPanel key={sc._id} scene={sc} projectId={projectId} episodeNumber={episodeNumber}

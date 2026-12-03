@@ -5,7 +5,7 @@ import { charactersApi, locationsApi, propsApi } from '../../lib/api'
 import { characterImageKey, characterReferenceKeys, locationImageKey, outfitImageKeys, previousCharacterReferenceKeys, propImageKey } from '../../../../src/utils/imageReferenceKeys'
 export { characterImageKey, locationImageKey, outfitImageKeys, propImageKey }
 import {
-  chooseImageReference, chooseImageWorkspace, copyImageReferenceLinks, grantImageAccess, inspectImageWorkspace,
+  chooseImageReference, chooseImageWorkspace, copyImageReferenceLinks, grantImageAccess, inspectImageWorkspace, reconnectImageWorkspace,
   supportsImageFolders, unlinkImageReference,
 } from './imageResourceStore'
 
@@ -115,11 +115,12 @@ export function useImageResources(projectId: string, bible: EpisodeStatusResult[
     folderName: workspace?.folder.name,
     workspaceId: workspace?.workspaceId,
     folderStatus: data?.folderStatus ?? 'none',
+    needsReconnect: !!workspace && (data?.folderStatus === 'permission' || Object.values(references).some(ref => ref.status === 'permission')),
     footagesStatus: data?.footagesStatus ?? 'none',
     canAttach: !!data?.images,
     busy, error,
     selectFolder: (name?: string) => run('folder', () => chooseImageWorkspace(projectId, name)),
-    reconnectFolder: () => workspace && run('folder', () => grantImageAccess(workspace.folder, 'read')),
+    reconnectFolder: () => workspace && run('folder', () => reconnectImageWorkspace(projectId, workspace)),
     restoreImagesFolder: () => workspace && run('folder', async () => {
       await grantImageAccess(workspace.folder, 'readwrite')
       await workspace.folder.getDirectoryHandle('Images', { create: true })

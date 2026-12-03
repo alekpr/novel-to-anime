@@ -32,8 +32,8 @@ export function characterImagePromptText(char: Character, outfitIndex?: number) 
   return characterReferenceSheet(char.name, outfit?.referenceAppearance || characterPromptAppearance(char), wardrobe || '')
 }
 
-export function CopyPromptButton({ label, text, imagePrompt, card = false }: {
-  label: string; text: string; imagePrompt: boolean; card?: boolean
+export function CopyPromptButton({ label, text, card = false }: {
+  label: string; text: string; card?: boolean
 }) {
   const [status, setStatus] = useState<'idle' | 'copied' | 'error'>('idle')
 
@@ -48,10 +48,9 @@ export function CopyPromptButton({ label, text, imagePrompt, card = false }: {
 
   return (
     <>
-      <button type="button" aria-label={`Copy ${label}`} disabled={!text.trim()} onClick={() => void copy()}
-        className={`inline-flex items-center justify-center gap-1 rounded-full text-xs font-semibold disabled:opacity-40
-          ${card ? 'min-h-9 flex-auto whitespace-nowrap px-2.5 py-1.5' : 'h-7 w-[4.75rem]'} ${imagePrompt
-          ? 'bg-yellow-400 text-yellow-950 hover:bg-yellow-300' : 'bg-slate-100 text-gray-700 hover:bg-slate-200'}`}>
+      <button data-action="copy" type="button" aria-label={`Copy ${label}`} disabled={!text.trim()} onClick={() => void copy()}
+        className={`inline-flex items-center justify-center gap-1 font-semibold
+          ${card ? 'min-h-9 flex-auto whitespace-nowrap px-2.5 py-1.5 text-[0.8125rem]' : 'h-7 w-[4.75rem] text-xs'}`}>
         <Icon name={status === 'copied' ? 'check' : 'copy'} className="size-3.5 shrink-0" />
         {status === 'copied' ? 'Copied' : status === 'error' ? 'ลองใหม่' : card ? 'Copy Prompt' : 'Copy'}
       </button>
@@ -92,7 +91,7 @@ export function PromptBlock({ label, text, highlight, reference, onSave }: {
           </div>
         </details>
         {text && <div className="absolute top-1.5 right-2">
-          <CopyPromptButton key={text} label={label} text={text} imagePrompt={!!reference} />
+          <CopyPromptButton key={text} label={label} text={text} />
         </div>}
       </div>
       {reference && <ImageResourceSlot {...reference} staticCover />}

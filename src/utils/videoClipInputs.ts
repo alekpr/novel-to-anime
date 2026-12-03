@@ -1,10 +1,33 @@
 export const MAX_REFERENCE_IMAGES = 9;
 export const PROMPT_IMAGE_LIMIT_MESSAGE = `พรอมป์ใช้ภาพอ้างอิงได้สูงสุด ${MAX_REFERENCE_IMAGES} รูปต่อคลิป`;
 
-export function hasMissingClipPrompts(scene: { dramaBeat?: unknown; clips?: readonly { videoPrompt?: unknown }[] }) {
+type ClipPromptState = {
+  videoPrompt?: unknown;
+  stale?: boolean;
+  referenceSlots?: readonly Pick<VideoReferenceSlot, "resourceKey">[];
+  promptRevision?: { kind?: string };
+};
+
+function hasClipPrompt(clip: ClipPromptState) {
+  return typeof clip.videoPrompt === "string" && !!clip.videoPrompt.trim();
+}
+
+export function hasPendingClipReferenceUpdate(clip: ClipPromptState, selectedKeys?: readonly string[]) {
+  if (!clip.stale || !hasClipPrompt(clip) || selectedKeys === undefined) return false;
+  const saved = clip.referenceSlots ?? [];
+  return saved.length !== selectedKeys.length || selectedKeys.some((key, i) => key !== saved[i]?.resourceKey);
+}
+
+export function shouldGenerateRemainingPrompt(clip: ClipPromptState, selectedKeys?: readonly string[]) {
+  return !hasClipPrompt(clip) || (clip.promptRevision?.kind !== "manual" && hasPendingClipReferenceUpdate(clip, selectedKeys));
+}
+
+export function hasMissingClipPrompts(scene: {
+  dramaBeat?: unknown; shotReferenceKeys?: readonly string[]; clips?: readonly ClipPromptState[];
+}) {
   const clips = scene.clips ?? [];
-  const hasPrompt = (clip: (typeof clips)[number]) => typeof clip.videoPrompt === "string" && !!clip.videoPrompt.trim();
-  return scene.dramaBeat ? !clips.some(hasPrompt) : !clips.length || clips.some(clip => !hasPrompt(clip));
+  const targets = scene.dramaBeat && clips.some(hasClipPrompt) ? clips.filter(hasClipPrompt) : clips;
+  return !targets.length || targets.some(clip => shouldGenerateRemainingPrompt(clip, scene.shotReferenceKeys));
 }
 
 export function exceedsPromptImageLimit(prompt: string, count = 0) {

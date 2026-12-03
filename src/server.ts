@@ -115,6 +115,8 @@ async function main() {
   }
 
   await connectDb();
+  const { restoreLlmProvider } = await import('./services/llmSettings.service.js');
+  await restoreLlmProvider();
   await resyncOnStartup();
 
   const app = await buildApp();

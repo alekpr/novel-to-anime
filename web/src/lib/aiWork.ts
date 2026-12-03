@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 
 export type AiWorkScope = 'scenes' | 'images'
-export type AiWork = { label: string; cancel: () => Promise<void>; scope?: AiWorkScope }
+export type AiWork = { label: string; cancel: () => Promise<void>; scope?: AiWorkScope; cancelLabel?: string }
 let active: AiWork[] = []
 const listeners = new Set<() => void>()
 

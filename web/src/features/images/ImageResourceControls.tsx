@@ -5,7 +5,7 @@ import { Icon } from '../../components/Icon'
 import type { EpisodeImageResources } from './useImageResources'
 import { referenceUpdateKey, updateReferencePrompt } from './updateReferencePrompt'
 
-const actionButton = 'rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-blue-50 disabled:opacity-40'
+const actionButton = 'px-3 py-1.5 text-xs font-medium'
 const folderMessages: Partial<Record<EpisodeImageResources['folderStatus'], string>> = {
   permission: 'เบราว์เซอร์ขอสิทธิ์เข้าถึงโฟลเดอร์งานอีกครั้ง',
   missing: 'ไม่พบโฟลเดอร์งานหรือโฟลเดอร์ Images',
@@ -121,7 +121,7 @@ export function ImageWorkspaceControls({ resources }: { resources: EpisodeImageR
             {resources.folderName} / Images
           </p>
           {resources.supported && (
-            <button type="button" className={actionButton} disabled={busy} aria-expanded={editing}
+            <button data-action="secondary" type="button" className={actionButton} disabled={busy} aria-expanded={editing}
               onClick={() => editing ? closeEditor() : setMode('choose')}>{editing ? 'ยกเลิก' : 'แก้ไข'}</button>
           )}
         </div>
@@ -137,19 +137,19 @@ export function ImageWorkspaceControls({ resources }: { resources: EpisodeImageR
       ) : (
         <>
           {folderMessage && <p className="text-sm text-amber-800">{folderMessage}</p>}
-          {resources.folderStatus === 'permission' && (
-            <button type="button" className={actionButton} disabled={busy}
-              onClick={() => void resources.reconnectFolder()}>อนุญาตเข้าถึงโฟลเดอร์</button>
+          {resources.folderName && (
+            <button data-action="secondary" type="button" className={actionButton} disabled={busy}
+              onClick={() => void resources.reconnectFolder()}>เชื่อมโฟลเดอร์อีกครั้ง</button>
           )}
           {resources.folderStatus === 'missing' && (
-            <button type="button" className={actionButton} disabled={busy}
+            <button data-action="primary" type="button" className={actionButton} disabled={busy}
               onClick={() => void resources.restoreImagesFolder()}>สร้าง Images อีกครั้ง</button>
           )}
           {editing && (
             <div className="flex flex-wrap gap-2">
-              <button type="button" className={actionButton} disabled={busy}
+              <button data-action="secondary" type="button" className={actionButton} disabled={busy}
                 onClick={() => void selectFolder()}>{resources.folderName ? 'เปลี่ยนโฟลเดอร์' : 'เลือกโฟลเดอร์'}</button>
-              <button type="button" className={actionButton} disabled={busy} aria-expanded={creating}
+              <button data-action="secondary" type="button" className={actionButton} disabled={busy} aria-expanded={creating}
                 onClick={() => setMode(creating ? 'choose' : 'create')}>สร้างโฟลเดอร์ใหม่</button>
             </div>
           )}
@@ -163,7 +163,7 @@ export function ImageWorkspaceControls({ resources }: { resources: EpisodeImageR
                 <input value={name} required disabled={busy} onChange={event => setName(event.target.value)}
                   className="rounded-lg border px-3 py-1.5 text-sm font-normal" />
               </label>
-              <button type="submit" className={actionButton} disabled={busy || !validName}>เลือกที่เก็บและสร้าง</button>
+              <button data-action="confirm" type="submit" className={actionButton} disabled={busy || !validName}>เลือกที่เก็บและสร้าง</button>
             </form>
           )}
         </>
@@ -234,7 +234,7 @@ function ReferenceImagePreview({ file, cover = false, staticCover = false, extra
         <div>
           <div className="flex items-center justify-between gap-3 border-b border-slate-700 px-3 py-2 sm:px-4">
             <h3 id={titleId} title={file.name} className="min-w-0 truncate text-sm font-medium">{file.name}</h3>
-            <CardDialogClose onClick={() => dialog.current?.close()} onDark />
+            <CardDialogClose onClick={() => dialog.current?.close()} />
           </div>
           <img ref={enlarged} alt={file.name} className="block h-[min(75dvh,960px)] w-full object-contain p-2 sm:p-4" />
         </div>
@@ -369,21 +369,21 @@ export function ImageResourceSlot({ slotKey, resources, staticCover }: {
         {resources.error?.target === slotKey && <p role="alert" className="text-xs text-red-700">{resources.error.message}</p>}
         <div className="flex flex-wrap items-center gap-2">
           {reference?.status === 'permission' && (
-            <button type="button" className={actionButton} disabled={busy}
+            <button data-action="secondary" type="button" className={actionButton} disabled={busy}
               onClick={() => void resources.reconnectImage(slotKey)}>อนุญาตเปิดภาพ</button>
           )}
-          <button type="button" className={actionButton} disabled={busy || !resources.canAttach}
+          <button data-action="secondary" type="button" className={actionButton} disabled={busy || !resources.canAttach}
             onClick={async () => { if (await resources.selectImage(slotKey)) updateRef.reset() }}>
             {resources.busy === slotKey ? 'กำลังเชื่อม…' : reference ? 'เปลี่ยนภาพ' : 'เลือกภาพ'}
           </button>
           {file && (
-            <button type="button" className="rounded-lg app-primary-action px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+            <button data-action="confirm" type="button" className="rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40"
               title="วิเคราะห์และบันทึกภาพอ้างอิง พร้อมตรวจพรอมป์ที่ใช้ภาพนี้" disabled={busy || updatingRef} onClick={() => updateRef.mutate()}>
               อัปเดต Ref
             </button>
           )}
           {reference && (
-            <button type="button" className="px-1 py-1.5 text-xs text-slate-600 hover:underline disabled:opacity-40" disabled={busy}
+            <button data-action="danger" type="button" className="px-3 py-1.5 text-xs" disabled={busy}
               onClick={async () => { if (await resources.removeImage(slotKey)) updateRef.reset() }}>เลิกเชื่อมภาพ</button>
           )}
         </div>

@@ -1,3 +1,4 @@
+import { shotBlockingLines, type ShotBlocking } from "../utils/shotBlocking.js";
 import { shotTimeline } from "../utils/shortDrama.js";
 import { cameraMovementDirection, cameraPositionDirections, cameraSetupLabel, isPortraitRatio, isVerticalCameraAngle, type CameraMovementType, type CameraSetup, type DramaCameraAngle } from "../utils/dramaCamera.js";
 import type { VideoAudioReferenceSlot, VideoReferenceSlot } from "../utils/videoClipInputs.js";
@@ -7,7 +8,7 @@ import { vehicleCabinDirections, type VehicleCabinView } from "../utils/vehicleC
 
 type Reference = Omit<VideoReferenceSlot, "index"> & { description: string; characterName?: string; picture?: false; wardrobe?: string };
 type Dialogue = { subject: number; text: string; language: string; delivery: string; actionDuringSpeech?: string; audioSource?: OffscreenAudioSource };
-type DirectedShot = {
+type DirectedShot = ShotBlocking & {
   durationSec: number;
   cameraAngle?: DramaCameraAngle;
   cameraMovementType?: CameraMovementType;
@@ -78,10 +79,14 @@ export function assembleShortDramaH3(input: {
     const movement = cameraMovementDirection(shot.cameraMovementType);
     const motion = shot.cameraMotion?.trim();
     const motionLine = [movement, motion && (movement ? motion : `Camera movement: ${motion}`)].filter(Boolean).join(" ");
-    const stagedText = [shot.direction, shot.sound, ...shot.dialogue.map(line => line.actionDuringSpeech)].join(" ");
+    const opening = i === 0 ? input.openingBlocking?.trim() : undefined;
+    const continuity = shotBlockingLines(shot, opening ? `Opening continuity: ${opening}` : undefined);
+    const stagedText = [...continuity.opening, shot.direction, shot.sound, ...shot.dialogue.map(line => line.actionDuringSpeech)].join(" ");
     const propsToLabel = shot.propSubjects?.filter(subject => !stagedText.includes(`<Subject ${subject}>`)) ?? [];
     return [
-      [heading, camera ? (i === 0 ? `${camera}.` : `cut to a ${camera}.`) : "", shot.direction].filter(Boolean).join(" "),
+      [heading, camera ? (i === 0 ? `${camera}.` : `cut to a ${camera}.`) : "", !continuity.opening.length && shot.direction].filter(Boolean).join(" "),
+      ...continuity.opening,
+      ...(continuity.opening.length ? [shot.direction] : []),
       ...cameraPositionDirections(shot.cameraSetup),
       ...(motionLine ? [motionLine] : []),
       ...(shot.locationSubject ? [`Setting: <Subject ${shot.locationSubject}>.`] : []),
@@ -89,7 +94,6 @@ export function assembleShortDramaH3(input: {
         shot.vehicleCabinReferenceSubject && `Use <Subject ${shot.vehicleCabinReferenceSubject}> to match the seating, console and steering wheel layout from this viewpoint.`,
       ].filter(Boolean).join(" ")] : []),
       ...(shot.depthOfField ? [`Focus: ${shot.depthOfField}`] : []),
-      ...(i === 0 && input.openingBlocking?.trim() ? [`Opening continuity: ${input.openingBlocking.trim()}`] : []),
       ...(propsToLabel.length ? [`Props in frame: ${propsToLabel.map(subject => `<Subject ${subject}>`).join(", ")}.`] : []),
       ...shot.dialogue.flatMap(({ subject, text, language, delivery, actionDuringSpeech, audioSource }, index) => {
         const source = audioSource === "phone" ? " through the phone speaker" : audioSource === "offscreen" ? " from offscreen" : "";
@@ -104,6 +108,7 @@ export function assembleShortDramaH3(input: {
         ];
       }),
       ...(shot.sound ? [`Sound: ${shot.sound}`] : []),
+      ...(continuity.ending ? [continuity.ending] : []),
       ...(shot.cut ? [shot.cut] : []),
     ].join("\n");
   });

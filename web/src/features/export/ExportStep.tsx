@@ -52,10 +52,10 @@ export function ExportStep({ episodeId }: Props) {
       <div className="border rounded-lg p-4 space-y-3">
         <div className="flex justify-between items-center">
           <h3 className="font-medium">QA Report</h3>
-          <button
+          <button data-action="secondary"
             onClick={() => refetchQA()}
             disabled={qaLoading}
-            className="text-sm px-3 py-1.5 border rounded hover:bg-gray-50 disabled:opacity-40"
+            className="text-sm px-3 py-1.5 rounded disabled:opacity-40"
           >
             {qaLoading ? 'กำลังตรวจ…' : <><Icon name="search" className="mr-1 size-3.5" /> ตรวจสอบ</>}
           </button>
@@ -117,10 +117,10 @@ export function ExportStep({ episodeId }: Props) {
           ))}
         </div>
 
-        <button
+        <button data-action="primary"
           onClick={() => doExport.mutate()}
           disabled={doExport.isPending}
-          className="px-5 py-2 bg-green-600 text-white rounded hover:bg-green-700 disabled:opacity-40"
+          className="px-5 py-2 rounded disabled:opacity-40"
         >
           {doExport.isPending ? 'กำลัง export…' : `Export .${format}`}
         </button>

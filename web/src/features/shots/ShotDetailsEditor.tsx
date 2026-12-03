@@ -167,12 +167,12 @@ export function ShotDetailsEditor({ shot, mutationKey, disabled, refreshShot, on
               placeholder="เช่น ให้เห็นหน้าวินชัดขึ้น ขณะพูดยังประคองไหล่พ่ออยู่"
               onChange={event => setFeedback(event.target.value)} />
           </label>
-          <button type="button" disabled={!feedback.trim() || suggest.isPending}
+          <button data-action="primary" type="button" disabled={!feedback.trim() || suggest.isPending}
             onClick={() => {
               setSuggestionNote('')
               suggest.mutate(changes)
             }}
-            className="app-primary-action px-3 py-1.5 text-sm font-medium disabled:opacity-40">
+            className="px-3 py-1.5 text-sm font-medium disabled:opacity-40">
             {suggest.isPending ? 'AI กำลังพิจารณา…' : 'ให้ AI เสนอรายละเอียด'}
           </button>
           {suggestionNote && (
@@ -267,11 +267,11 @@ export function ShotDetailsEditor({ shot, mutationKey, disabled, refreshShot, on
         )}
         {directionFields.map(textField)}
         <div className="flex flex-wrap items-center gap-2 border-t border-divider/60 pt-3">
-          <button type="submit" disabled={!Object.keys(changes).length}
-            className="rounded app-primary-action px-3 py-1.5 text-sm disabled:opacity-40">
+          <button data-action="confirm" type="submit" disabled={!Object.keys(changes).length}
+            className="rounded px-3 py-1.5 text-sm disabled:opacity-40">
             {save.isPending ? 'กำลังบันทึก…' : 'บันทึกรายละเอียด'}
           </button>
-          <button type="button" onClick={onCancel} className="bg-slate-100 px-3 py-1.5 text-sm text-gray-700 hover:bg-slate-200">ยกเลิก</button>
+          <button data-action="secondary" type="button" onClick={onCancel} className="px-3 py-1.5 text-sm">ยกเลิก</button>
         </div>
       </fieldset>
       {save.isError && <p role="alert" className="mt-2 text-sm text-red-700">{save.error.message}</p>}

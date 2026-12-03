@@ -28,8 +28,8 @@ export function BibleAnalysisDialog({ episodeNumber, onConfirm, onCancel }: {
         <p>กด “ยกเลิก” เพื่อปิดหน้าต่างโดยยังไม่เริ่มงานรอบใหม่</p>
       </div>
       <div className="flex flex-wrap justify-end gap-2">
-        <button type="button" autoFocus onClick={onCancel} className="rounded border px-3 py-2 text-sm">ยกเลิก</button>
-        <button type="button" onClick={onConfirm} className="rounded app-primary-action px-3 py-2 text-sm font-medium">วิเคราะห์อีกครั้ง</button>
+        <button data-action="secondary" type="button" autoFocus onClick={onCancel} className="rounded px-3 py-2 text-sm">ยกเลิก</button>
+        <button data-action="primary" type="button" onClick={onConfirm} className="rounded px-3 py-2 text-sm font-medium">วิเคราะห์อีกครั้ง</button>
       </div>
     </div>
   </dialog>

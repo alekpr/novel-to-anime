@@ -43,8 +43,8 @@ function ClipMood({ scene, disabled, mutationKey, onSaved }: {
   return draft === null ? (
     <div className="flex flex-wrap items-center gap-2 text-sm text-gray-600">
       <span><strong className="font-medium text-ink">อารมณ์ของคลิป</strong>{scene.mood && ` · ${scene.mood}`}</span>
-      <button type="button" disabled={disabled} onClick={() => setDraft(scene.mood ?? '')}
-        className="inline-flex min-h-8 items-center gap-1.5 bg-slate-100 px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-slate-200 disabled:opacity-40">
+      <button data-action="secondary" type="button" disabled={disabled} onClick={() => setDraft(scene.mood ?? '')}
+        className="inline-flex min-h-8 items-center gap-1.5 px-2.5 py-1 text-xs font-medium disabled:opacity-40">
         <Icon name="pencil" className="size-3" /> {scene.mood ? 'แก้อารมณ์' : 'กำหนดอารมณ์'}
       </button>
     </div>
@@ -55,10 +55,10 @@ function ClipMood({ scene, disabled, mutationKey, onSaved }: {
         <input autoFocus maxLength={400} value={draft} onChange={event => setDraft(event.target.value)}
           className="rounded border px-2 py-1" />
       </label>
-      <button type="submit" disabled={disabled || save.isPending}
-        className="rounded app-primary-action px-2 py-1 text-xs disabled:opacity-40">บันทึก</button>
-      <button type="button" disabled={save.isPending} onClick={() => { save.reset(); setDraft(null) }}
-        className="rounded border px-2 py-1 text-xs">ยกเลิก</button>
+      <button data-action="confirm" type="submit" disabled={disabled || save.isPending}
+        className="rounded px-2 py-1 text-xs disabled:opacity-40">บันทึก</button>
+      <button data-action="secondary" type="button" disabled={save.isPending} onClick={() => { save.reset(); setDraft(null) }}
+        className="rounded px-2 py-1 text-xs">ยกเลิก</button>
       {save.isError && <p role="alert" className="text-xs text-red-700">บันทึกอารมณ์ไม่สำเร็จ</p>}
     </form>
   )
@@ -111,30 +111,30 @@ function DialogueLine({ shotId, idx, line, hasVoiceRef, disabled, onUpdated }: {
         <div className="flex shrink-0 flex-wrap gap-1.5">
           {editing ? (
             <>
-              <button onClick={() => update.mutate({
+              <button data-action="confirm" onClick={() => update.mutate({
                 ...(draft.lineTh !== line.lineTh && { lineTh: draft.lineTh }),
                 tone: draft.tone, actionDuringSpeech: draft.actionDuringSpeech,
               })} disabled={busy || !draft.lineTh.trim()}
-                className="text-xs px-2 py-1 app-primary-action rounded disabled:opacity-40">บันทึก</button>
-              <button onClick={() => setEditing(false)}
-                className="text-xs px-2 py-1 border rounded">ยกเลิก</button>
+                className="text-xs px-2 py-1 rounded disabled:opacity-40">บันทึก</button>
+              <button data-action="secondary" onClick={() => setEditing(false)}
+                className="text-xs px-2 py-1 rounded">ยกเลิก</button>
             </>
           ) : (
             <>
               {line.source === 'generated' && !line.reviewed && (
-                <button onClick={() => update.mutate({ reviewed: true })} disabled={busy}
-                  className="text-xs px-2 py-1 bg-green-600 text-white rounded disabled:opacity-40">ตรวจแล้ว</button>
+                <button data-action="confirm" onClick={() => update.mutate({ reviewed: true })} disabled={busy}
+                  className="text-xs px-2 py-1 rounded disabled:opacity-40">ตรวจแล้ว</button>
               )}
               {line.source === 'generated' && line.reviewed && <span className="text-xs text-green-600"><Icon name="check" className="size-3.5" /></span>}
-              <button onClick={() => {
+              <button data-action="secondary" onClick={() => {
                 setDraft({ lineTh: line.lineTh, tone: line.tone ?? '', actionDuringSpeech: line.actionDuringSpeech ?? '' })
                 setEditing(true)
               }} disabled={busy}
-                className="text-xs px-2 py-1 border rounded disabled:opacity-40">แก้</button>
+                className="text-xs px-2 py-1 rounded disabled:opacity-40">แก้</button>
               {line.source === 'generated' && (
-                <button type="button" disabled={busy} onClick={() => {
+                <button data-action="danger" type="button" disabled={busy} onClick={() => {
                   if (window.confirm('ลบบทเสริมท่อนนี้ออกจากช็อต?')) remove.mutate()
-                }} className="text-xs px-2 py-1 border border-red-200 rounded text-red-700 disabled:opacity-40">ลบบทเสริม</button>
+                }} className="text-xs px-2 py-1 rounded disabled:opacity-40">ลบบทเสริม</button>
               )}
             </>
           )}
@@ -205,9 +205,9 @@ function ShotRow({ shot, onUpdated, range, voiceRefIds, disabled, mutationKey }:
           ) : (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <button type="button" disabled={disabled || genDialogue.isPending || reviewAll.isPending}
+                <button data-action="secondary" type="button" disabled={disabled || genDialogue.isPending || reviewAll.isPending}
                   onClick={() => { setSaved(false); setEditing(true) }}
-                  className="inline-flex items-center gap-1.5 bg-slate-100 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-slate-200 disabled:opacity-40">
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium disabled:opacity-40">
                   <Icon name="pencil" className="size-3.5" /> แก้ไขรายละเอียดช็อต
                 </button>
                 {saved && <p role="status" className="text-xs text-green-700">บันทึกแล้ว อนุมัติซีนเพื่อใช้รายละเอียดนี้ในขั้นถัดไป</p>}
@@ -221,12 +221,12 @@ function ShotRow({ shot, onUpdated, range, voiceRefIds, disabled, mutationKey }:
                 <span className="text-xs font-medium text-gray-500">บทสนทนา</span>
                 <div className="flex items-center gap-2">
                   {unreviewed > 0 && (
-                    <button onClick={() => reviewAll.mutate()} disabled={reviewAll.isPending || disabled || editing}
-                      className="text-xs px-2 py-1 border rounded disabled:opacity-40">ตรวจทั้งหมด</button>
+                    <button data-action="confirm" onClick={() => reviewAll.mutate()} disabled={reviewAll.isPending || disabled || editing}
+                      className="text-xs px-2 py-1 rounded disabled:opacity-40">ตรวจทั้งหมด</button>
                   )}
-                  <button type="button" disabled={disabled || editing || genDialogue.isPending || reviewAll.isPending}
+                  <button data-action="primary" type="button" disabled={disabled || editing || genDialogue.isPending || reviewAll.isPending}
                     onClick={() => { setSaved(false); genDialogue.mutate(true) }}
-                    className="rounded bg-violet-700 px-2 py-1 text-xs text-white disabled:opacity-40">
+                    className="rounded px-2 py-1 text-xs disabled:opacity-40">
                     {genDialogue.isPending ? 'AI กำลังปรับการแสดง…' : 'ให้ AI ปรับการแสดง'}
                   </button>
                 </div>
@@ -241,10 +241,10 @@ function ShotRow({ shot, onUpdated, range, voiceRefIds, disabled, mutationKey }:
           {shot.dialogue.length === 0 && (
             <div className="flex items-center justify-between">
               <span className="text-xs text-gray-400">ไม่มีบทสนทนา</span>
-              {!!shot.characterIds?.length && <button
+              {!!shot.characterIds?.length && <button data-action="primary"
                 onClick={() => { setSaved(false); genDialogue.mutate(false) }}
                 disabled={genDialogue.isPending || disabled || editing}
-                className="text-xs px-2 py-1 bg-purple-600 text-white rounded hover:bg-purple-700 disabled:opacity-40 flex items-center gap-1"
+                className="text-xs px-2 py-1 rounded disabled:opacity-40 flex items-center gap-1"
               >
                 {genDialogue.isPending
                   ? <><svg className="animate-spin h-3 w-3" viewBox="0 0 24 24" fill="none"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"/></svg> กำลังสร้าง…</>
@@ -464,13 +464,13 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
           <div className="flex flex-wrap items-center gap-2 border-t border-divider/60 pt-3">
             {selectedScene && (
               <button type="button" onClick={() => setShowSource(s => !s)} aria-expanded={showSource}
-                className="palette-action" data-tone="blue">
+                className="action-button" data-action="select">
                 <Icon name="file" className="size-3.5" />
                 ต้นฉบับ
               </button>
             )}
             {isDrama && <button type="button" onClick={() => runS3.mutate(false)} disabled={busy}
-              className="palette-action" data-tone="mint">
+              className="action-button" data-action="primary">
               <Icon name="plus" className="size-3.5" />
               {batchRunning && !runS3.variables ? 'กำลังสร้างช็อตที่ขาด…' : 'สร้างช็อตที่ยังขาด'}
             </button>}
@@ -480,7 +480,7 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
                   runS3.mutate(true)
                 }
               }}
-              className="palette-action" data-tone="peach">
+              className="action-button" data-action="danger">
               <Icon name="refresh" className="size-3.5" />
               {batchRunning && runS3.variables ? 'กำลังสร้าง Shot ใหม่ทั้งหมด…' : 'สร้าง Shot ใหม่ทั้งหมด'}
             </button>
@@ -488,7 +488,7 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
               <button
                 type="button" onClick={() => genScene.mutate(selectedSceneId)}
                 disabled={busy}
-                className="palette-action" data-tone="periwinkle"
+                className="action-button" data-action="primary"
               >
                 {genScene.isPending
                   ? <><svg className="animate-spin h-4 w-4" viewBox="0 0 24 24" fill="none"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"/></svg> กำลังสร้าง…</>
@@ -543,20 +543,20 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
 
         {shots.length > 0 && (
           <div className="flex flex-wrap items-center gap-3">
-            <button onClick={() => selectedSceneId && approveAll.mutate(selectedSceneId)}
+            <button data-action="confirm" onClick={() => selectedSceneId && approveAll.mutate(selectedSceneId)}
               disabled={busy || !!timingDraft || timingMismatch || !selectedSceneId || (!!selectedScene?.shotsApproved && !needsPromptRefresh)}
-              className="inline-flex min-h-9 items-center gap-1.5 bg-green-100 px-3 py-1.5 text-sm font-semibold text-green-800 hover:bg-green-200 disabled:opacity-50">
+              className="inline-flex min-h-9 items-center gap-1.5 px-3 py-1.5 text-sm font-semibold disabled:opacity-50">
               <Icon name="check" className="size-4" />
               {approveAll.isPending && approveAll.variables === selectedSceneId ? 'กำลังบันทึก…'
                 : selectedScene?.shotsApproved ? (needsPromptRefresh ? 'อัปเดต Video Prompt อีกครั้ง' : 'อนุมัติซีนแล้ว')
                   : 'อนุมัติ All ของซีน'}
             </button>
-            <button type="button" disabled={busy} aria-expanded={sceneEditorOpen}
+            <button data-action="secondary" type="button" disabled={busy} aria-expanded={sceneEditorOpen}
               onClick={() => {
                 if (sceneEditorOpen) setReferenceOverrides(new Map())
                 setSceneEditorId(sceneEditorOpen ? null : selectedSceneId)
               }}
-              className="inline-flex min-h-9 items-center gap-1.5 bg-slate-100 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-slate-200 disabled:opacity-40">
+              className="inline-flex min-h-9 items-center gap-1.5 px-3 py-1.5 text-sm font-medium disabled:opacity-40">
               <Icon name="pencil" className="size-3.5" />
               {sceneEditorOpen ? 'ปิดแก้ไขทั้งซีน' : 'แก้ไขทั้งซีน / เลือก Ref'}
             </button>
@@ -623,8 +623,8 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
         <aside aria-label="ต้นฉบับ" className="absolute inset-y-0 right-0 z-20 flex w-[min(20rem,100%)] shrink-0 flex-col border-l border-divider bg-white shadow-xl xl:static xl:w-72 xl:shadow-none">
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-divider/60 px-4 py-3">
             <h3 className="text-sm font-semibold text-ink">ต้นฉบับ</h3>
-            <button type="button" aria-label="ปิดต้นฉบับ" onClick={() => setShowSource(false)}
-              className="grid size-8 place-items-center bg-slate-100 text-gray-600 hover:bg-slate-200"><Icon name="close" /></button>
+            <button data-action="secondary" type="button" aria-label="ปิดต้นฉบับ" onClick={() => setShowSource(false)}
+              className="grid size-8 place-items-center"><Icon name="close" /></button>
           </div>
           {selectedScene.dramaBeat?.manualInsert ? (
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-y-contain p-3 text-sm">

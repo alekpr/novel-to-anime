@@ -1,10 +1,10 @@
 import { Icon } from '../../components/Icon'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { DRAMA_REPLAN_MESSAGE, hasInvalidDramaScenes } from '../../../../src/utils/shortDrama'
 import { DRAMA_DIALOGUE_REQUIRED, isSilentInsertedScene } from '../../../../src/utils/dramaDialogue'
 import { usesLatinVideoPrompt } from '../../../../src/utils/videoPromptLanguage'
-import { hasMissingClipPrompts } from '../../../../src/utils/videoClipInputs'
+import { hasMissingClipPrompts, hasPendingClipReferenceUpdate } from '../../../../src/utils/videoClipInputs'
 import { useEpisodeStatus } from '../../hooks/useEpisodeStatus'
 import { promptsApi, scenesApi, shotApprovalKey } from '../../lib/api'
 import { AiLoadingBanner } from '../../components/AiLoadingBanner'
@@ -16,6 +16,7 @@ interface Props {
   episodeId: string
   resources: EpisodeImageResources
   openPanels: ReadonlySet<string>
+  entrySceneId: string | null
   onTogglePanel: (key: string) => void
 }
 
@@ -33,7 +34,7 @@ function CopyButton({ text, label = 'Copy Prompt' }: { text: string; label?: str
   }
 
   return (
-    <button type="button" onClick={() => void copy()} className="palette-action shrink-0" data-tone="yellow" aria-label={label}>
+    <button type="button" onClick={() => void copy()} className="action-button shrink-0" data-action="copy" aria-label={label}>
       <Icon name={status === 'copied' ? 'check' : 'copy'} className="size-3.5" />
       <span aria-live="polite">{status === 'copied' ? 'คัดลอกแล้ว' : status === 'error' ? 'ลองคัดลอกอีกครั้ง' : label}</span>
     </button>
@@ -83,8 +84,8 @@ function ClipCard({ clip, shortDrama, resources, open, onToggle }: {
   )
 }
 
-function SceneClipsPanel({ scene, batchPending, dialoguePending, onPendingChange, resources, openPanels, onTogglePanel }: {
-  scene: Scene; batchPending: boolean; dialoguePending: boolean
+function SceneClipsPanel({ scene, batchPending, dialoguePending, onPendingChange, resources, openPanels, onTogglePanel, scrollOnEntry }: {
+  scene: Scene; batchPending: boolean; dialoguePending: boolean; scrollOnEntry: boolean
   onPendingChange: (sceneId: string, pending: boolean) => void
   resources: EpisodeImageResources
   openPanels: ReadonlySet<string>
@@ -93,6 +94,11 @@ function SceneClipsPanel({ scene, batchPending, dialoguePending, onPendingChange
   const qc = useQueryClient()
   const scenePanelKey = `scene:${scene._id}`
   const open = openPanels.has(scenePanelKey)
+  const heading = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (scrollOnEntry) heading.current?.scrollIntoView({ block: 'start', inline: 'nearest' })
+  }, [scrollOnEntry])
 
   const { data: sceneDetail, refetch } = useQuery({
     queryKey: ['scene-clips', scene._id],
@@ -115,16 +121,30 @@ function SceneClipsPanel({ scene, batchPending, dialoguePending, onPendingChange
   })
 
   const clips: Clip[] = sceneDetail?.clips ?? scene.clips ?? []
+  const readyCount = clips.filter(clip => !clip.stale && clip.videoPrompt?.trim()).length
+  const hasStalePrompt = clips.some(clip => clip.stale && clip.videoPrompt?.trim())
+  const promptStatus = readyCount > 0
+    ? readyCount === clips.length
+      ? { label: 'พรอมป์พร้อม', icon: 'check', color: 'bg-green-100 text-green-800' } as const
+      : { label: `พรอมป์พร้อม ${readyCount}/${clips.length}`, icon: 'info', color: 'bg-amber-100 text-amber-800' } as const
+    : hasStalePrompt
+      ? { label: 'ต้องอัปเดตพรอมป์', icon: 'refresh', color: 'bg-amber-100 text-amber-800' } as const
+      : { label: 'ยังไม่มีพรอมป์', icon: 'circle', color: 'bg-slate-100 text-gray-600' } as const
   const needsReplan = hasInvalidDramaScenes([scene])
+  const referenceUpdatePending = clips.some(clip => hasPendingClipReferenceUpdate(clip, scene.shotReferenceKeys))
   const allPrompts = clips.filter(c => !c.stale).map(c => c.videoPrompt).filter(Boolean).join('\n\n---\n\n')
 
   return (
     <section className="overflow-hidden rounded-2xl bg-white">
-      <button type="button" onClick={() => onTogglePanel(scenePanelKey)} aria-expanded={open}
-        className="prompt-panel-toggle flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-gray-50 focus-visible:-outline-offset-2 sm:px-5">
-        <span className="grid min-w-0 gap-1.5 sm:flex sm:items-center sm:gap-3">
+      <div className="flex flex-wrap items-center gap-2 px-4 py-2 sm:flex-nowrap sm:px-5">
+      <button ref={heading} type="button" onClick={() => onTogglePanel(scenePanelKey)} aria-expanded={open}
+        className="prompt-panel-toggle flex min-w-0 flex-1 scroll-mt-3 items-center justify-between gap-3 py-2 text-left hover:bg-gray-50 focus-visible:-outline-offset-2">
+        <span className="grid min-w-0 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
           <span className="w-fit rounded-full bg-blue-50 px-2.5 py-0.5 font-mono text-xs font-semibold text-blue-700">{scene.sceneCode}</span>
           <span className="min-w-0 break-words text-sm font-semibold text-ink">{scene.title}</span>
+          <span className={`inline-flex w-fit max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${promptStatus.color}`}>
+            <Icon name={promptStatus.icon} className="size-3" /> {promptStatus.label}
+          </span>
         </span>
         <span className="flex shrink-0 items-center gap-2">
           <span className="text-right text-xs tabular-nums text-gray-600">
@@ -134,9 +154,24 @@ function SceneClipsPanel({ scene, batchPending, dialoguePending, onPendingChange
           <Icon name={open ? 'chevronUp' : 'chevronDown'} className="size-4 text-gray-600" />
         </span>
       </button>
+      <button type="button" onClick={() => genPrompt.mutate()}
+        disabled={genPrompt.isPending || batchPending || needsReplan || (!!scene.dramaBeat && (!scene.shotsApproved || dialoguePending))}
+        className="action-button shrink-0" data-action="primary"
+        aria-label={`${referenceUpdatePending ? 'อัปเดตพรอมป์จาก Ref' : clips.length > 0 ? 'สร้างพรอมป์ใหม่' : 'สร้าง Prompt'} ${scene.sceneCode}`}>
+        <Icon name={genPrompt.isPending || clips.length > 0 ? 'refresh' : 'plus'}
+          className={`size-3.5 ${genPrompt.isPending ? 'motion-safe:animate-spin' : ''}`} />
+        {genPrompt.isPending ? 'กำลังสร้าง…' : referenceUpdatePending ? 'อัปเดตพรอมป์จาก Ref' : clips.length > 0 ? 'สร้างใหม่' : 'สร้าง Prompt'}
+      </button>
+      </div>
+      {genPrompt.isError && (
+        <div role="alert" className="mx-4 mb-3 text-xs text-red-600 bg-red-50 rounded p-2">
+          {String((genPrompt.error as any)?.response?.data?.error ?? (genPrompt.error as any)?.response?.data?.message ?? genPrompt.error)}
+        </div>
+      )}
       {open && (
         <div className="space-y-3 border-t border-divider/60 px-4 py-3 sm:px-5">
           {scene.dramaBeat && !scene.shotsApproved && !needsReplan && <p className="text-sm text-orange-700">กดอนุมัติ All ของซีนในหน้า Shots ก่อน</p>}
+          {referenceUpdatePending && <p className="text-sm text-amber-800">บันทึก Ref ชุดใหม่แล้ว กดอัปเดตพรอมป์เพื่อให้คลิปใช้ภาพที่เลือกไว้</p>}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm text-gray-600">
               {scene.dramaBeat && !needsReplan
@@ -149,22 +184,8 @@ function SceneClipsPanel({ scene, batchPending, dialoguePending, onPendingChange
               {clips.length > 1 && allPrompts && (
                 <CopyButton text={allPrompts} label="Copy ทั้งหมด" />
               )}
-              <button
-                type="button" onClick={() => genPrompt.mutate()}
-                disabled={genPrompt.isPending || batchPending || needsReplan || (!!scene.dramaBeat && (!scene.shotsApproved || dialoguePending))}
-                className="palette-action" data-tone={clips.length > 0 ? 'peach' : 'blue'}
-              >
-                <Icon name={genPrompt.isPending || clips.length > 0 ? 'refresh' : 'plus'}
-                  className={`size-3.5 ${genPrompt.isPending ? 'motion-safe:animate-spin' : ''}`} />
-                {genPrompt.isPending ? 'กำลังสร้าง…' : clips.length > 0 ? 'สร้างใหม่' : 'สร้าง Prompt'}
-              </button>
             </div>
           </div>
-          {genPrompt.isError && (
-            <div className="text-xs text-red-600 bg-red-50 rounded p-2">
-              {String((genPrompt.error as any)?.response?.data?.error ?? (genPrompt.error as any)?.response?.data?.message ?? genPrompt.error)}
-            </div>
-          )}
           {genPrompt.isSuccess && (
             <div className="text-xs text-green-700 bg-green-50 rounded p-2">
               สร้างแล้ว {clips.length} clips
@@ -185,7 +206,7 @@ function SceneClipsPanel({ scene, batchPending, dialoguePending, onPendingChange
   )
 }
 
-export function ClipsStep({ episodeId, resources, openPanels, onTogglePanel }: Props) {
+export function ClipsStep({ episodeId, resources, openPanels, entrySceneId, onTogglePanel }: Props) {
   const qc = useQueryClient()
   const approvalPending = useIsMutating({ mutationKey: shotApprovalKey(episodeId) }) > 0
   const { data: episodeStatus } = useEpisodeStatus(episodeId)
@@ -240,7 +261,7 @@ export function ClipsStep({ episodeId, resources, openPanels, onTogglePanel }: P
         <div className="flex flex-wrap items-center gap-2 border-t border-divider/60 pt-3">
           {showRemaining && <button type="button" onClick={() => genAll.mutate(true)}
             disabled={batchBusy || !remainingReady || (dialoguePending && missingScenes.some(scene => scene.dramaBeat && !isSilentInsertedScene(scene)))}
-            className="palette-action" data-tone="mint">
+            className="action-button" data-action="primary">
             <Icon name={genAll.isPending && genAll.variables ? 'refresh' : 'plus'}
               className={`size-3.5 ${genAll.isPending && genAll.variables ? 'motion-safe:animate-spin' : ''}`} />
             {genAll.isPending && genAll.variables ? 'กำลังสร้างพรอมป์ที่เหลือ…' : 'สร้าง Prompt ที่เหลือ'}
@@ -248,7 +269,7 @@ export function ClipsStep({ episodeId, resources, openPanels, onTogglePanel }: P
           <button
             type="button" onClick={() => genAll.mutate(false)}
             disabled={batchBusy || scenes.length === 0 || hasUnapprovedScenes || needsReplan || dialoguePending}
-            className="palette-action" data-tone="periwinkle"
+            className="action-button" data-action="primary"
           >
             <Icon name={genAll.isPending && !genAll.variables ? 'refresh' : 'play'}
               className={`size-3.5 ${genAll.isPending && !genAll.variables ? 'motion-safe:animate-spin' : ''}`} />
@@ -273,7 +294,7 @@ export function ClipsStep({ episodeId, resources, openPanels, onTogglePanel }: P
       )}
 
       <div className="space-y-3">
-        {scenes.map(sc => <SceneClipsPanel key={sc._id} scene={sc}
+        {scenes.map(sc => <SceneClipsPanel key={sc._id} scene={sc} scrollOnEntry={sc._id === entrySceneId}
           batchPending={genAll.isPending || approvalPending} dialoguePending={dialoguePending && !isSilentInsertedScene(sc)} onPendingChange={onPendingChange}
           resources={resources} openPanels={openPanels} onTogglePanel={onTogglePanel} />)}
       </div>

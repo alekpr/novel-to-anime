@@ -12,21 +12,29 @@ const app = Fastify();
 app.register(promptRoutes);
 afterAll(() => app.close());
 
-it("generates only missing clip prompts and leaves stale or manually edited prompts alone", async () => {
+it("generates missing prompts and refreshes changed refs while preserving manual drafts and unrelated stale prompts", async () => {
   const scene = { dramaBeat: {}, estDurationSec: 10, shotsApproved: true, generatedDialogueRemoved: true };
-  mocks.scenes.mockReturnValue({ select: () => ({ sort: () => ({ lean: async () => [
-    { ...scene, _id: "edited", sceneCode: "EP01-S01", clips: [{ videoPrompt: "Edited by hand", stale: true }] },
+  const select = vi.fn().mockReturnValue({ sort: () => ({ lean: async () => [
+    { ...scene, _id: "edited", sceneCode: "EP01-S01", shotReferenceKeys: ["saved-ref", "new-ref"],
+      clips: [{ videoPrompt: "Edited by hand", stale: true, referenceSlots: [{ resourceKey: "saved-ref" }], promptRevision: { kind: "manual" } }] },
     { ...scene, _id: "missing", sceneCode: "EP01-S02", clips: [{ videoPrompt: "  " }] },
     { ...scene, _id: "unapproved", sceneCode: "EP01-S03", clips: [], shotsApproved: false },
-  ] }) }) });
+    { ...scene, _id: "stale", sceneCode: "EP01-S04", shotReferenceKeys: ["same-ref"],
+      clips: [{ videoPrompt: "Existing", stale: true, referenceSlots: [{ resourceKey: "same-ref" }] }] },
+    { ...scene, _id: "changed-refs", sceneCode: "EP01-S05", shotReferenceKeys: ["saved-ref", "new-ref"],
+      clips: [{ videoPrompt: "Existing", stale: true, referenceSlots: [{ resourceKey: "saved-ref" }] }] },
+  ] }) });
+  mocks.scenes.mockReturnValue({ select });
   mocks.generate.mockResolvedValue({ clips: [{ durationSec: 10, prompt: "New" }], validationErrors: [] });
 
   const response = await app.inject({ method: "POST", url: "/episodes/example/generate-all-prompts", payload: { missingOnly: true } });
   expect(response.statusCode).toBe(200);
-  expect(mocks.generate).toHaveBeenCalledExactlyOnceWith("missing", { missingOnly: true });
-  expect(response.json()).toEqual({ total: 2, results: [
+  expect(select).toHaveBeenCalledWith(expect.stringContaining("shotReferenceKeys clips.videoPrompt clips.stale clips.referenceSlots.resourceKey"));
+  expect(mocks.generate.mock.calls).toEqual([["missing", { missingOnly: true }], ["changed-refs", { missingOnly: true }]]);
+  expect(response.json()).toEqual({ total: 3, results: [
     { sceneCode: "EP01-S02", clipCount: 1, errors: [] },
     { sceneCode: "EP01-S03", clipCount: 0, errors: ["อนุมัติช็อตของคลิปนี้ในขั้น Shots ก่อนสร้างพรอมป์"] },
+    { sceneCode: "EP01-S05", clipCount: 1, errors: [] },
   ] });
 });
 

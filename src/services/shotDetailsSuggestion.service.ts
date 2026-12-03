@@ -54,10 +54,10 @@ export async function suggestShotDetails(id: string, input: z.infer<typeof ShotD
       .sort({ order: 1 }).select("order action camera cameraAngle direction dialogue.lineTh")
       .lean<Pick<StoredShot, "order" | "action" | "camera" | "cameraAngle" | "direction" | "dialogue">[]>(),
     Character.find({ _id: { $in: [...shot.characterIds, ...shot.dialogue.map(line => line.speakerId).filter(Boolean)] } })
-      .select("name personality relationships voice.pace voice.speechHabits").lean<{
-        _id: Types.ObjectId; name: string; personality?: string;
+      .select("name personality performanceStyle relationships voice.pace voice.speechHabits voice.defaultEmotion voice.pitch voice.timbre voice.accent").lean<{
+        _id: Types.ObjectId; name: string; personality?: string; performanceStyle?: string;
         relationships?: { characterId?: Types.ObjectId; type?: string; note?: string }[];
-        voice?: { pace?: string; speechHabits?: string[] };
+        voice?: { pace?: string; speechHabits?: string[]; defaultEmotion?: string; pitch?: string; timbre?: string; accent?: string };
       }[]>(),
     scene.locationId ? Location.findById(scene.locationId).select("name locationBlock")
       .lean<{ name: string; locationBlock?: string }>() : undefined,
@@ -132,15 +132,15 @@ export async function suggestShotDetails(id: string, input: z.infer<typeof ShotD
   })).pipe(schema);
 
   const { data } = await callStructured({
-    system: `กำกับด้วยภาษาภาพยนตร์ แก้เฉพาะช็อตปัจจุบันตาม feedback ใช้ draft เป็นรายละเอียดตั้งต้น
+    system: `กำกับด้วยภาษาภาพยนตร์ แก้เฉพาะช็อตปัจจุบันตาม feedback ใช้ draft เป็นรายละเอียดตั้งต้น หากไม่มีรายละเอียดการแสดงหรือน้ำเสียง ให้อนุมานจากนิสัย บทพูด และสถานการณ์โดยไม่ขัดกับข้อมูลที่มี
 ตอบ JSON รูปแบบ {"details":{"action":"ข้อความที่แก้","direction":{"blocking":"ข้อความที่แก้"}},"note":"สรุปสั้น ๆ เป็นภาษาไทย"} ตัวอย่างนี้แสดงรูปแบบเท่านั้น
 details ส่งเฉพาะช่องที่ต้องเปลี่ยน ระบบจะเก็บค่าเดิมในช่องที่ละไว้ ชื่อช่องที่อนุญาตคือ action, camera, cameraMovement, cameraMovementType, narrativePurpose, sfx, emotion, cameraAngle, cameraSetup, portraitFraming, direction ใช้ cameraAngle, cameraSetup และ portraitFraming เมื่อช็อตมีข้อมูลชุดนั้นอยู่แล้วเท่านั้น direction ใช้ช่อง carryIn, blocking, endBlocking, performance, cut, backgroundActivity cameraMovementType ใช้เฉพาะเมื่อจำเป็นต้องเปลี่ยนประเภทการเคลื่อนกล้อง เลือกค่าจาก ${CAMERA_MOVEMENTS.join(", ")} และให้ cameraMovement อธิบายรายละเอียดที่สอดคล้องกัน ห้ามใส่ข้อมูลบริบท เช่น order, durationSec, dialogue, props หรือ breakQuality ในผลลัพธ์
 คำขอผู้ใช้แก้รายละเอียดการจัดฉากเดิมภายในช็อตได้ ให้ปรับทุกช่องที่อ้างถึงการกระทำหรือสภาพเดิมให้สอดคล้องกัน ใช้บทและแผนคลิปเป็นบริบทรักษาเหตุการณ์หลัก รักษาบทพูด ผู้พูด ตัวละครในภาพ พร็อพ เวลา ลำดับช็อต และการส่งต่อตำแหน่งจากช็อตข้างเคียง ถ้าต้องแก้ช็อตข้างเคียงด้วย ให้บอกว่าติดอะไรใน note และเสนอเฉพาะส่วนที่ทำได้ในช็อตนี้
 เลือกภาพจากสิ่งที่คนดูต้องสังเกตในจังหวะนั้น เช่น มือที่เปลี่ยนแรงจับ สายตาของคนฟัง หรือสิ่งที่เพิ่งถูกเผย ให้การเคลื่อนกล้องเริ่มได้ระหว่างการแสดงหรือบทพูด ระบุคิวเริ่ม สิ่งที่ตาม และเฟรมจบ ถ้าค้างกล้องให้บอกว่าคนดูต้องจับอะไรในเฟรมนั้น ถ้าเปลี่ยนมุม ให้รักษาแกนและใช้มุมต่างจากคลิปข้างเคียงที่อยู่ตรงรอยตัด สำหรับแนวตั้งให้เห็นหน้าผู้พูดชัดพออ่านอารมณ์ ใช้ภาพระยะกลางได้เมื่อสีหน้าและท่าทางสำคัญต้องอยู่ในภาพเดียวกัน ระบุระยะชัดเฉพาะที่เกี่ยวข้อง เว้นตัวเลขระยะจากกล้องถึงตัวละคร ถ้ามีเสียงจากโทรศัพท์ ให้คงภาพใกล้เครื่องฝั่งคนรับและไม่มีคนในเฟรมขยับปากตามเสียงปลายสาย\n\n${loadPrompt("vehicle-continuity.txt")}`,
     user: JSON.stringify({
       feedback: input.feedback,
-      bible: characters.map(({ name, personality, voice, relationships }) => ({
-        name, personality, voice, relationships: relationships?.map(({ characterId, type, note }) =>
+      bible: characters.map(({ name, personality, performanceStyle, voice, relationships }) => ({
+        name, personality, performanceStyle, voice, relationships: relationships?.map(({ characterId, type, note }) =>
           ({ character: names.get(String(characterId)), type, note })),
       })),
       story: { title: scene.title, summary: scene.summary, mood: scene.mood, durationSec: scene.estDurationSec, plan: scene.dramaBeat, location, script },

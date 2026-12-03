@@ -94,14 +94,14 @@ export function RunningHubSetup({ settings, onClose }: { settings?: RunningHubSe
         )}
         {error && <p role="alert" className="text-sm text-red-700">{runningHubMessage(error, 'ตั้งค่า RunningHub ไม่สำเร็จ')}</p>}
         <div className="flex flex-wrap justify-end gap-2 border-t border-divider/60 pt-3">
-          <button type="button" className="palette-action" data-tone="blue" disabled={busy} onClick={onClose}>
+          <button type="button" className="action-button" data-action="secondary" disabled={busy} onClick={onClose}>
             <Icon name="close" className="size-3.5" /> ปิด
           </button>
-          <button type="button" className="palette-action" data-tone="periwinkle" disabled={busy || !canTest} onClick={() => { save.reset(); test.mutate() }}>
+          <button type="button" className="action-button" data-action="secondary" disabled={busy || !canTest} onClick={() => { save.reset(); test.mutate() }}>
             {test.isPending ? 'กำลังทดสอบ…' : 'ทดสอบการเชื่อมต่อ'}
           </button>
           <button type="submit" disabled={busy || !canSave}
-            className="palette-action" data-tone="mint">
+            className="action-button" data-action="confirm">
             <Icon name="check" className="size-3.5" />
             {save.isPending ? 'กำลังบันทึก…' : 'บันทึก'}
           </button>

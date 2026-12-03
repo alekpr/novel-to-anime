@@ -50,6 +50,7 @@ Write 2–3 sentences per shot covering:
 - Follow the supplied cut and blocking. Continue the action or reaction from the previous frame and avoid adding cutaways, repeated gestures, or pauses.
 - In speaking shots, preserve which gestures and reactions overlap speech. Write concurrent action as occurring while the speaker talks. Carry an ongoing gesture into the next shot from its current position.
 - Background extras: describe as "background figures" — no identity retention needed
+- For every shot provide environmentalActivity as a short English cue for a natural ongoing background or environmental detail appropriate to the location, framing and story. Translate a supplied backgroundActivity; otherwise infer a subtle plausible detail. Do not add people or props that contradict the story. In a tight or still frame, use a visible subtle detail or fitting diegetic ambience. Keep activity secondary, simultaneous and continuous across cuts.
 
 ---
 

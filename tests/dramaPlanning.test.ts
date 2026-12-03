@@ -406,7 +406,7 @@ describe("short-drama planning", () => {
       narrativePurpose: "เปลี่ยนจากคำถามเป็นข้อกล่าวหาในจังหวะเดียว", cameraMovement: "ค้างข้ามไหล่พ่อแล้วรับสายตานนท์",
       sfx: "เสียงฝีเท้าหยุดข้างประตู",
       direction: { ...firstShot.direction, carryIn: "พ่อยังเดินเข้ามาจากด้านประตูโดยไม่หยุด",
-        performance: "พ่อกดเสียงถาม นนท์ชะงักเมื่อได้ยินชื่อเฟิร์นแล้วตอบทันที", backgroundActivity: "" },
+        performance: "พ่อกดเสียงถาม นนท์ชะงักเมื่อได้ยินชื่อเฟิร์นแล้วตอบทันที", backgroundActivity: "เสียงคนในร้านเบา ๆ" },
       portraitFraming: { ...firstShot.portraitFraming, layout: "depth-two-shot", focusCharacterNames: ["พ่อ", "นนท์"] },
     };
     returnPlan({ shots: [replacement], sceneSummary: "รวมจังหวะถามและตอบในช็อตเดียว" });
@@ -415,7 +415,7 @@ describe("short-drama planning", () => {
     const proposal = await prepareShotRevision(scene, episode, characters, `รวมช็อตแล้วเพิ่มให้พ่อพูด “${addedLine}” ก่อนนนท์ตอบ`, references, referenceKeys);
     expect(proposal.shots.map(shot => shot.durationSec)).toEqual([10]);
     const sheet = { narrativePurpose: replacement.narrativePurpose, cameraMovement: replacement.cameraMovement,
-      sfx: replacement.sfx, direction: { carryIn: replacement.direction.carryIn, performance: replacement.direction.performance, backgroundActivity: "" } };
+      sfx: replacement.sfx, direction: { carryIn: replacement.direction.carryIn, performance: replacement.direction.performance, backgroundActivity: replacement.direction.backgroundActivity } };
     expect(proposal.shots[0]).toMatchObject(sheet);
     const { schema } = db.llm.mock.calls[0][0];
     expect(proposal.shots[0].dialogue.map(({ lineTh, source }) => [lineTh, source]))

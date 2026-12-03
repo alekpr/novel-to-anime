@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { config } from "../config/index.js";
+import { config, llmProviderConfig, setActiveLlmProvider, type LlmProvider } from "../config/index.js";
 import { LlmSettings } from "../models/LlmSettings.js";
 
 const modelOptions: Record<string, readonly string[]> = {
@@ -8,14 +8,25 @@ const modelOptions: Record<string, readonly string[]> = {
   deepseek: ["deepseek-flash", "deepseek-v4-pro"],
 };
 
-export function llmModelOptions() {
-  return [...new Set([config.llm.model, ...(modelOptions[config.llm.provider] ?? [])])];
+export function llmModelOptions(provider: LlmProvider = config.llm.provider) {
+  const chosen = provider === config.llm.provider ? config.llm : llmProviderConfig(provider);
+  return [...new Set([chosen.model, ...(modelOptions[provider] ?? [])])];
 }
 
-export async function readLlmModelPreference() {
+export async function readLlmModelPreference(provider: LlmProvider = config.llm.provider) {
   if (mongoose.connection.readyState !== 1) return undefined;
-  const saved = await LlmSettings.findById(config.llm.provider).select("model").lean();
-  return saved?.model && llmModelOptions().includes(saved.model) ? saved.model : undefined;
+  const saved = await LlmSettings.findById(provider).select("model").lean();
+  return saved?.model && llmModelOptions(provider).includes(saved.model) ? saved.model : undefined;
+}
+
+export async function restoreLlmProvider() {
+  const saved = await LlmSettings.findById('__active_provider').select('provider').lean();
+  if (saved?.provider && ['openai', 'gemini', 'deepseek'].includes(saved.provider) && llmProviderConfig(saved.provider as LlmProvider).apiKey) setActiveLlmProvider(saved.provider as LlmProvider);
+}
+
+export async function saveLlmProvider(provider: LlmProvider) {
+  await LlmSettings.updateOne({ _id: '__active_provider' }, { $set: { provider } }, { upsert: true });
+  setActiveLlmProvider(provider);
 }
 
 export async function saveLlmModelPreference(model: string) {

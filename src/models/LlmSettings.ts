@@ -2,7 +2,8 @@ import { Schema, model } from "mongoose";
 
 const schema = new Schema({
   _id: String,
-  model: { type: String, required: true },
+  model: String,
+  provider: { type: String, enum: ['openai', 'gemini', 'deepseek'] },
 }, { timestamps: true });
 
 export const LlmSettings = model("LlmSettings", schema);

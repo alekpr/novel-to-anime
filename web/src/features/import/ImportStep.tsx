@@ -79,8 +79,8 @@ export function ImportStep({ projectId, initialEpisode, onDone }: Props) {
           </div>
           <div className="min-w-0 space-y-2 border-t border-divider pt-4">
             <input ref={fileInput} type="file" accept=".txt" onChange={handleFile} hidden />
-            <button type="button" onClick={() => fileInput.current?.click()}
-              className="inline-flex items-center gap-2 bg-slate-100 px-3.5 py-2 text-sm font-medium hover:bg-slate-200">
+            <button data-action="secondary" type="button" onClick={() => fileInput.current?.click()}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium">
               <Icon name="upload" />
               อัปโหลดไฟล์ .txt
             </button>
@@ -98,8 +98,8 @@ export function ImportStep({ projectId, initialEpisode, onDone }: Props) {
             {text.trim() && <p className="text-sm tabular-nums text-gray-500">
               ประมาณ {wordCount.toLocaleString()} คำ <span aria-hidden="true">·</span> {paraCount} ย่อหน้า
             </p>}
-            <button type="button" onClick={handleSubmit} disabled={!text.trim() || loading}
-              className="app-primary-action ml-auto inline-flex min-h-10 items-center gap-2 px-4 py-2 text-sm font-semibold disabled:opacity-40">
+            <button data-action="confirm" type="button" onClick={handleSubmit} disabled={!text.trim() || loading}
+              className="ml-auto inline-flex min-h-10 items-center gap-2 px-4 py-2 text-sm font-semibold disabled:opacity-40">
               {loading ? 'กำลังบันทึก…' : <>บันทึกและไปขั้น Bible <Icon name="arrowRight" /></>}
             </button>
           </div>

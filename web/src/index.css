@@ -98,12 +98,13 @@
   --app-status-error: #a52e45;
   --app-surface: #fff;
   --app-accent: #25242c;
-  --app-accent-hover: #393844;
   --app-accent-ink: #fff;
   --app-focus: #315abc;
   --app-chrome: #fbfaff;
   --app-accent-label: #3053a4;
   --app-button-radius: 999px;
+  --app-button-surface: #f1f1f5;
+  --app-button-edge: #b6b6c3;
   --app-control-radius: 0.75rem;
   --app-select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23555463' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   --app-page-inset: clamp(1rem, 2.6vw, 2rem);
@@ -119,8 +120,9 @@
   --color-control: #26252e;
   --color-control-hover: #34343f;
   --color-control-edge: #54535f;
+  --app-button-surface: var(--color-control);
+  --app-button-edge: var(--color-control-edge);
   --app-accent: #f7f5ff;
-  --app-accent-hover: #e6ebfe;
   --app-accent-ink: #161520;
   --app-focus: #8aaafa;
   --app-select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23c3c2ce' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -309,63 +311,26 @@
     border-color: var(--color-divider);
   }
 
-  .app-primary-action,
-  .app-tab[aria-pressed="true"],
-  .episode-step-button[aria-current="step"] {
+  .app-primary-action {
     border-color: var(--app-accent);
     background-color: var(--app-accent);
     color: var(--app-accent-ink);
   }
 
-  .app-primary-action:hover:enabled {
-    border-color: var(--app-accent-hover);
-    background-color: var(--app-accent-hover);
-  }
-
-  .app-primary-action:focus-visible,
-  .app-tab[aria-pressed="true"]:focus-visible,
-  .episode-step-button[aria-current="step"]:focus-visible {
-    outline-color: var(--app-focus);
-  }
-
-  .palette-action {
+  .action-button {
     display: inline-flex;
     min-height: 2.25rem;
     align-items: center;
     gap: 0.375rem;
     padding: 0.375rem 0.875rem;
-    background-color: var(--action-color);
-    color: #17151f;
     font-size: var(--text-sm);
     font-weight: 600;
-    transition: background-color 150ms ease;
   }
 
-  .palette-action[data-tone="blue"] { --action-color: var(--palette-blue); }
-  .palette-action[data-tone="mint"] { --action-color: var(--palette-mint); }
-  .palette-action[data-tone="peach"] { --action-color: var(--palette-peach); }
-  .palette-action[data-tone="periwinkle"] { --action-color: var(--palette-periwinkle); }
-  .palette-action[data-tone="yellow"] { --action-color: var(--palette-yellow); }
-  .palette-action[data-tone="coral"] { --action-color: var(--palette-coral); }
-
-  .palette-action:hover:enabled {
-    background-color: color-mix(in srgb, var(--action-color) 76%, white);
-  }
-
-  .palette-action[aria-expanded="true"], .palette-action[aria-pressed="true"] {
-    box-shadow: inset 0 0 0 2px currentColor;
-  }
-
-  .palette-action.palette-action-small {
+  .action-button.action-button-small {
     min-height: 2rem;
     padding: 0.25rem 0.625rem;
     font-size: var(--text-xs);
-  }
-
-  .palette-action:disabled {
-    background-color: var(--color-slate-100);
-    color: var(--color-gray-500);
-    opacity: 0.75;
   }
 
   .app-tabs {
@@ -386,21 +351,37 @@
     white-space: nowrap;
     font-size: var(--text-sm);
     font-weight: 500;
-    background-color: var(--color-slate-100);
-    color: var(--color-gray-600);
-    transition: background-color 150ms ease, color 150ms ease;
-  }
-
-  .app-tab:where(:hover:enabled):not([aria-pressed="true"]) {
-    background-color: var(--color-slate-200);
-    color: var(--color-ink);
   }
 
   .app-tab[aria-pressed="true"] {
     font-weight: 600;
   }
 
+  .episode-step-track {
+    position: relative;
+    display: flex;
+    width: max-content;
+    min-width: 100%;
+    padding: 0.25rem;
+    border: 1px solid var(--color-divider);
+    border-radius: 999px;
+    background: var(--color-slate-100);
+  }
+
+  .episode-step-indicator {
+    position: absolute;
+    top: 0.25rem;
+    bottom: 0.25rem;
+    left: 0;
+    border-radius: 999px;
+    background: var(--palette-blue);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 16%);
+    transition: transform 260ms ease, width 260ms ease;
+    pointer-events: none;
+  }
+
   .episode-step-button {
+    position: relative;
     display: inline-flex;
     flex: none;
     min-height: 3rem;
@@ -408,19 +389,19 @@
     justify-content: center;
     gap: 0.5rem;
     padding: 0.625rem 1.125rem;
-    border: 1px solid var(--color-divider);
-    background: var(--color-slate-50);
-    color: var(--color-ink);
     white-space: nowrap;
     font-size: var(--text-base);
     font-weight: 600;
-    box-shadow: var(--app-shadow);
-    transition: background-color 150ms ease, border-color 150ms ease;
+    color: var(--color-gray-600);
+    transition: color 180ms ease;
   }
 
-  .episode-step-button:where(:hover:enabled) {
-    border-color: var(--color-blue-300);
-    background-color: var(--color-blue-50);
+  .episode-step-button:hover:enabled { color: var(--color-ink); }
+  .episode-step-button[aria-current="step"] { color: #17151f; }
+  .episode-step-button:disabled { opacity: 0.5; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .episode-step-indicator { transition: none; }
   }
 
   .episode-step-icon {
@@ -442,12 +423,8 @@
   .episode-step-icon[data-status="failed"] { --step-status-color: var(--app-status-error); }
 
   .episode-step-button[aria-current="step"] .episode-step-icon {
-    background-color: var(--app-accent-ink);
-    color: var(--step-status-color, var(--app-accent));
-  }
-
-  .episode-step-button:disabled {
-    opacity: 0.7;
+    background-color: var(--color-slate-50);
+    color: var(--step-status-color, var(--color-ink));
   }
 
 }
@@ -509,8 +486,62 @@
 }
 
 /* Apply the common button shape after the component and utility styles. */
+.theme-switch {
+  background: var(--app-button-surface);
+  border-color: var(--app-button-edge);
+  transition: background-color 250ms ease, border-color 250ms ease;
+}
+.theme-switch-thumb { background: var(--app-surface); color: var(--color-ink); }
+.theme-switch[aria-checked="true"] .theme-switch-thumb { background: var(--palette-blue); color: #17151f; }
+@media (prefers-reduced-motion: reduce) { .theme-switch { transition: none; } }
+
 button:not(.cursor-zoom-in, .resource-card-cover, .shot-clip-row, .shot-list-row, .prompt-panel-toggle), input[type="file"]::file-selector-button {
   border-radius: var(--app-button-radius);
+}
+
+/* Actions use the same palette by purpose across all screens. */
+[data-action] {
+  --action-fill: var(--app-button-surface);
+  --action-edge: var(--app-button-edge);
+  --action-ink: var(--color-ink);
+  border: 1px solid var(--action-edge);
+  border-radius: var(--app-button-radius);
+  background-color: var(--action-fill);
+  color: var(--action-ink);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+[data-action="primary"] { --action-accent: var(--palette-blue); }
+[data-action="confirm"] { --action-accent: var(--palette-mint); }
+[data-action="danger"] { --action-accent: var(--palette-coral); }
+[data-action="copy"] { --action-accent: var(--palette-yellow); }
+[data-action="select"]:is([aria-pressed="true"], [aria-checked="true"], [aria-expanded="true"], [aria-current="step"]) {
+  --action-accent: var(--palette-blue);
+}
+
+:is([data-action="primary"], [data-action="confirm"], [data-action="danger"], [data-action="copy"]),
+[data-action="select"]:is([aria-pressed="true"], [aria-checked="true"], [aria-expanded="true"], [aria-current="step"]) {
+  --action-fill: var(--action-accent);
+  --action-edge: color-mix(in srgb, var(--action-accent) 82%, #17151f);
+  --action-ink: #17151f;
+}
+
+[data-action]:not(:disabled):hover {
+  background-color: color-mix(in srgb, var(--action-fill) 86%, var(--action-ink));
+}
+
+[data-action]:disabled {
+  background-color: color-mix(in srgb, var(--action-fill) 18%, var(--app-surface));
+  border-color: var(--color-divider);
+  color: var(--color-gray-500);
+  opacity: 1;
+}
+
+.action-inline {
+  max-width: 100%;
+  padding: 0.125rem 0.625rem;
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
 }
 
 select:not([multiple]):is(:not([size]), [size="1"]) {

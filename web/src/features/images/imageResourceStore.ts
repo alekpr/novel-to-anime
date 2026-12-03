@@ -37,6 +37,7 @@ type LocalPickers = Window & {
 }
 
 const storeName = 'workspaces'
+let snapshotsRemoved = false
 const pickers = window as LocalPickers
 export const supportsImageFolders = !!(pickers.showDirectoryPicker && pickers.showOpenFilePicker)
 
@@ -44,7 +45,28 @@ function openStore() {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open('novel-image-resources', 1)
     request.onupgradeneeded = () => request.result.createObjectStore(storeName)
-    request.onsuccess = () => resolve(request.result)
+    request.onsuccess = () => {
+      const database = request.result
+      if (snapshotsRemoved) {
+        resolve(database)
+        return
+      }
+      // Remove snapshots created by the previous version while keeping saved handles.
+      const cleanup = database.transaction(storeName, 'readwrite')
+      const cursor = cleanup.objectStore(storeName).openCursor()
+      cursor.onsuccess = () => {
+        const entry = cursor.result
+        if (!entry) return
+        const value = entry.value
+        if (value && 'referenceSnapshots' in value) {
+          delete value.referenceSnapshots
+          entry.update(value)
+        }
+        entry.continue()
+      }
+      cleanup.oncomplete = () => { snapshotsRemoved = true; resolve(database) }
+      cleanup.onabort = () => { database.close(); reject(cleanup.error) }
+    }
     request.onerror = () => reject(request.error)
   })
 }
@@ -86,6 +108,32 @@ export function updateWorkspace(projectId: string, change: (stored?: ImageWorksp
 
 export function deleteImageWorkspace(projectId: string) {
   return withStore<void>('readwrite', store => { store.delete(projectId) })
+}
+
+export async function chooseResourceDeletionParent(projectId: string, workspace: ImageWorkspace) {
+  if (!pickers.showDirectoryPicker) throw new Error('เบราว์เซอร์นี้ไม่รองรับการเลือกโฟลเดอร์')
+  const parent = await pickers.showDirectoryPicker({ id: 'project-resource-delete-parent', mode: 'readwrite' })
+  let candidate: FileSystemDirectoryHandle
+  try { candidate = await parent.getDirectoryHandle(workspace.folder.name) }
+  catch { throw new Error(`ไม่พบโฟลเดอร์ ${workspace.folder.name} ในโฟลเดอร์ที่เลือก`) }
+  if (!await candidate.isSameEntry(workspace.folder)) throw new Error('โฟลเดอร์ที่เลือกไม่ใช่ตำแหน่งของ Resources โปรเจกต์นี้')
+  const workspaces = await withStore<{ keys: IDBValidKey[]; values: ImageWorkspace[] }>('readonly', (store, finish) => {
+    const keys = store.getAllKeys()
+    const values = store.getAll()
+    values.onsuccess = () => finish({ keys: keys.result, values: values.result })
+  })
+  for (let i = 0; i < workspaces.values.length; i++) {
+    if (workspaces.keys[i] !== projectId && workspaces.values[i]?.folder && await candidate.isSameEntry(workspaces.values[i].folder)) {
+      throw new Error('โฟลเดอร์นี้เชื่อมกับโปรเจกต์อื่นด้วย จึงไม่สามารถลบจากหน้านี้ได้')
+    }
+  }
+  return parent
+}
+
+export async function removeResourceFolder(parent: FileSystemDirectoryHandle, workspace: ImageWorkspace) {
+  const current = await parent.getDirectoryHandle(workspace.folder.name)
+  if (!await current.isSameEntry(workspace.folder)) throw new Error('โฟลเดอร์เปลี่ยนไป จึงไม่ได้ลบ')
+  await parent.removeEntry(workspace.folder.name, { recursive: true })
 }
 
 function referenceStamp(workspace: ImageWorkspace, key: string, file: File) {
@@ -221,4 +269,33 @@ export async function grantImageAccess(handle: ImageWorkspace['folder'] | ImageW
   if (await handle.requestPermission({ mode }) !== 'granted') {
     throw new DOMException('File access declined', 'NotAllowedError')
   }
+}
+
+// Recover handles through the authorized directory without duplicating the files.
+export async function reconnectImageWorkspace(projectId: string, workspace: ImageWorkspace) {
+  await grantImageAccess(workspace.folder, 'readwrite')
+  const replacements: Record<string, ImageWorkspace['references'][string]> = {}
+  await Promise.all(Object.entries(workspace.references).map(async ([key, original]) => {
+    try {
+      const path = await workspace.folder.resolve(original)
+      if (!path?.length) return
+      let directory: FileSystemDirectoryHandle = workspace.folder
+      for (const segment of path.slice(0, -1)) directory = await directory.getDirectoryHandle(segment)
+      const recovered = await directory.getFileHandle(path[path.length - 1]) as ImageWorkspace['references'][string]
+      if (await recovered.isSameEntry(original)) {
+        await recovered.getFile()
+        replacements[key] = recovered
+      }
+    } catch {
+      // Files outside the folder, moved files and denied files remain individually relinkable.
+    }
+  }))
+  await updateWorkspace(projectId, stored => {
+    if (!stored || stored.workspaceId !== workspace.workspaceId) return stored
+    const references = { ...stored.references }
+    for (const [key, handle] of Object.entries(replacements)) {
+      if (stored.referenceSelections?.[key] === workspace.referenceSelections?.[key]) references[key] = handle
+    }
+    return { ...stored, references }
+  })
 }

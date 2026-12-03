@@ -56,7 +56,7 @@ type DialogueTarget = StoredDialogueShot & {
   direction?: { carryIn?: string; blocking?: string; endBlocking?: string; performance?: string };
 };
 type BibleSpeaker = {
-  _id: Types.ObjectId; name: string; aliases?: string[]; role?: string; age?: string; personality?: string;
+  _id: Types.ObjectId; name: string; aliases?: string[]; role?: string; age?: string; personality?: string; performanceStyle?: string;
   relationships?: { characterId?: Types.ObjectId; type?: string; note?: string }[];
   voice?: { pace?: string; accent?: string; defaultEmotion?: string; speechHabits?: string[]; sampleLines?: string[] };
 };
@@ -562,7 +562,7 @@ export async function shotRoutes(app: FastifyInstance) {
 
       const [bibleCast, episode] = await Promise.all([
         Character.find({ projectId: scene.projectId, ...(scene.dramaBeat && { status: "approved" }) },
-          "name aliases role age personality relationships voice.pace voice.accent voice.defaultEmotion voice.speechHabits voice.sampleLines").lean<BibleSpeaker[]>(),
+          "name aliases role age personality performanceStyle relationships voice.pace voice.accent voice.defaultEmotion voice.speechHabits voice.sampleLines").lean<BibleSpeaker[]>(),
         Episode.findById(shot.episodeId).select("paragraphs").lean<{ paragraphs: { idx: number; text: string }[] }>(),
       ]);
       const names = new Map(bibleCast.map(character => [String(character._id), character.name]));
@@ -579,8 +579,8 @@ export async function shotRoutes(app: FastifyInstance) {
       const existingDialogue = new Set([
         ...clipLines.map(line => line.lineTh), ...originalLines.map(line => line.lineTh),
       ].filter(isSpokenLine).map(dialogueKey));
-      const context = cast.map(({ name, aliases, role, age, personality, relationships, voice }) => ({
-        name, aliases, role, age, personality,
+      const context = cast.map(({ name, aliases, role, age, personality, performanceStyle, relationships, voice }) => ({
+        name, aliases, role, age, personality, performanceStyle,
         relationships: relationships?.map(({ characterId, type, note }) => ({
           character: names.get(String(characterId)), type, note,
         })),

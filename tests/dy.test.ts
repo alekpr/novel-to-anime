@@ -207,6 +207,30 @@ describe("assembleDY", () => {
     expect(videoPromptStructure(next.replace(savedState, "They enter again."))).not.toBe(videoPromptStructure(next));
   });
 
+  it("copies the saved end state within a clip and resets blocking when the location changes", () => {
+    const savedState = "Mali remains beside the desk with the envelope in her right hand.";
+    const newSet = "Niran sits beside the kitchen door.";
+    const { clips } = assembleDY({
+      ...baseInput,
+      draft: {
+        ...baseDraft,
+        shots: [
+          { ...baseDraft.shots[0], durationSec: 4, endBlocking: savedState },
+          { ...baseDraft.shots[0], durationSec: 4, sameSetAsPrevious: true, carryIn: "Her hand is still rising." },
+          { ...baseDraft.shots[0], durationSec: 4, sameSetAsPrevious: false, startBlocking: newSet },
+        ],
+      },
+    });
+    expect(clips).toHaveLength(1);
+    const [first, second, third] = clips[0].prompt.split(/(?=^\[Shot\s+\d+\])/m).slice(1);
+    expect(first).toContain(`Blocking at cut: ${savedState}`);
+    expect(second).toContain(`Blocking at start: ${savedState}\nAction in progress: Her hand is still rising.`);
+    expect(third).toContain(`Blocking at start: ${newSet}`);
+    expect(third).not.toContain(savedState);
+    expect(videoPromptStructure(clips[0].prompt.replace(savedState, "Mali changes hands.")))
+      .not.toBe(videoPromptStructure(clips[0].prompt));
+  });
+
   it("ใช้ custom prefix ได้", () => {
     const result = assembleDY({ ...baseInput, promptPrefix: "CUSTOM" });
     expect(result.clips[0].prompt).toMatch(/^CUSTOM,subject_definitions:/);

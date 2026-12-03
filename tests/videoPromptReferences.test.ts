@@ -52,7 +52,7 @@ it.each([false, true])("uses the explicitly selected wardrobe even with a legacy
     expect(input.references[0].selectedWardrobe).toBe("Blue linen jacket with gold buttons");
     return { data: schema.parse({
       overview: "Mali arrives.", references: [{ subject: 1, characterName: "Mali", description: "A young woman." }],
-      shots: [{ order: 1, direction: "Mali arrives." }],
+      shots: [{ order: 1, direction: "Mali arrives.", environmentalActivity: "Soft room ambience continues." }],
     }) };
   });
   await runShortDramaPrompt({
@@ -67,7 +67,7 @@ it.each([false, true])("uses the explicitly selected wardrobe even with a legacy
   expect(clip.videoPrompt.includes("Use the picture for facial identity only")).toBe(singleImageReference);
 });
 
-it.each(["prop", "extra", undefined])("keeps the exact Step 4 picture selection (%s) and the on-camera line", async role => {
+it.each(["prop", "extra", undefined])("rebuilds a stale prompt using the saved Step 4 picture selection (%s) and the on-camera line", async role => {
   const [sceneId, projectId, episodeId, characterId, locationId, propId] = Array.from({ length: 6 }, () => new Types.ObjectId());
   const key = propImageKey(String(propId));
   const prop = { _id: propId, name: "Envelope", visualPrompt: "Ivory envelope", referenceOnly: role === "extra" };
@@ -91,15 +91,17 @@ it.each(["prop", "extra", undefined])("keeps the exact Step 4 picture selection 
     return { data: schema.parse({
       overview: "A request.", blocking: "Mali stands beside the desk.", soundAndEditing: "Quiet room tone.",
       references: input.references.map(({ subject, name }: { subject: number; name: string }) => ({ subject, description: name })),
-      shots: [{ order: 1, direction: "Mali turns her head.", spokenDelivery: [{ lineNumber: 1, language: "Thai", cue: "" }] }],
+      shots: [{ order: 1, direction: "Mali turns her head.", environmentalActivity: "Soft room ambience continues.", spokenDelivery: [{ lineNumber: 1, language: "Thai", cue: "" }] }],
     }) };
   });
   await runShortDramaPrompt({
     _id: sceneId, projectId, episodeId, locationId, characterIds: [characterId], updatedAt: new Date(),
-    sceneCode: "EP03-S05", order: 5, estDurationSec: 4, shotsApproved: true, clips: [],
+    sceneCode: "EP03-S05", order: 5, estDurationSec: 4, shotsApproved: true,
+    clips: [{ promptVersion: 7, videoPrompt: "Saved prompt before the Ref change", stale: true }],
     dramaBeat: { entry: "At the desk", exit: "Mali turns" }, shotReferenceKeys: role ? [key] : [],
   });
   const clip: Clip = db.save.mock.calls[0][1].$set.clips[0];
+  expect(clip).toMatchObject({ promptVersion: 8, stale: false });
   expect(clip.referenceSlots?.map(slot => slot.resourceKey)).toEqual(role ? [key] : []);
   expect(clip.referenceSlots?.map(slot => slot.role)).toEqual(role ? [role] : []);
   expect(clip.videoPrompt).toContain(`<Subject ${speaker}> (S1): <d>[Thai] เปิดดูสิ</d>`);
@@ -133,6 +135,8 @@ it("binds shot props to H3 Picture slots and resolves only the actual speaker's 
   const outfit = { name: "Raincoat", description: "Blue raincoat" };
   const prop = { _id: propId, name: "Envelope", visualPrompt: "Ivory paper envelope" };
   const direction = { blocking: "On the desk", performance: "", cut: "", backgroundActivity: "" };
+  const localCutState = "มาลียังยกมือขวาที่ถือซอง นิรันดร์ยืนชิดโต๊ะฝั่งตรงข้าม";
+  const localCutTranslation = "<Subject 1> still holds the envelope in her raised right hand; <Subject 2> stands across the desk.";
   const editedEnding = "นิรันดร์ยังยืนข้างโต๊ะ มาลีถือซองในมือขวา";
   const portraitFraming = { layout: "over-the-shoulder", focusCharacterNames: ["Mali"], placement: "Mali beyond the listener's shoulder" };
   const cameraSetup = { focalLengthMm: 65, framing: "medium close-up", subjectDistanceM: 1.25, depthOfField: "หน้ามาลีชัด ฉากหลังนุ่ม" };
@@ -148,7 +152,7 @@ it("binds shot props to H3 Picture slots and resolves only the actual speaker's 
   ] });
   db.locations.mockReturnValue({ lean: async () => [{ _id: locationId, name: "Office" }] });
   db.shots.mockReturnValue({ sort: () => ({ lean: async () => [
-    { ...shot, direction: { ...direction, cut: "ตัดหลังจบบทพูด" }, narrativePurpose, cameraMovement, cameraMovementType: "push-in", sfx: "เสียงซองกระดาษเสียดสี",
+    { ...shot, direction: { ...direction, endBlocking: localCutState, cut: "ตัดหลังจบบทพูด" }, narrativePurpose, cameraMovement, cameraMovementType: "push-in", sfx: "เสียงซองกระดาษเสียดสี",
       cameraSetup, portraitFraming, propIds: [propId, propId], dialogue: [{ speakerId, lineTh: "เปิดดูสิ", tone, actionDuringSpeech, reviewed: true }] },
     { ...shot, _id: new Types.ObjectId(), order: 2, dialogue: [], action: "มาลีชูซองให้เห็น",
       camera: "กล้องเลื่อนตามมือที่ชูซอง", direction: { ...direction, carryIn: "มือขวามาลียังชูซองอยู่", endBlocking: editedEnding } },
@@ -178,22 +182,26 @@ it("binds shot props to H3 Picture slots and resolves only the actual speaker's 
     references: ["Blue raincoat", "Brown coat", "Office", "Ivory envelope"]
       .map((description, i) => ({ subject: i + 1, description, ...(i === 0 ? { characterName: "Mali" } : {}) })),
     shots: [
-      { order: 1, direction: "Across the desk, <Subject 1>'s face is clear. The <Subject 4> is in her hand.", cameraMotion,
+      { order: 1, direction: "Across the desk, <Subject 1>'s face is clear. The <Subject 4> is in her hand.", environmentalActivity: "A curtain shifts slightly in the background.", cameraMotion,
+        endBlocking: localCutTranslation,
         depthOfField: "Keep Mali’s face sharp against a soft background.",
         sound: "The envelope rustles as she lifts it.", cut: "Cut to the listener after Mali finishes the line.",
         spokenDelivery: [{
         lineNumber: 1, language: "Thai", cue: "Give “เปิด” more weight to prompt a decision", actionDuringSpeech: "<Subject 1> lifts the envelope while speaking.",
       }] },
-      { order: 2, direction: "Niran watches.", spokenDelivery: [] },
+      { order: 2, direction: "Niran watches.", environmentalActivity: "The curtain continues to shift.", carryIn: "The envelope continues upward in her right hand.", spokenDelivery: [] },
     ],
     };
     const engineering = { ...output, shots: [
       { ...output.shots[0], direction: "Set the camera 2.2 meters above the ground." },
       output.shots[1],
     ] };
+    expect(schema.safeParse({ ...output, shots: [{ ...output.shots[0], environmentalActivity: '' }, output.shots[1]] }).success).toBe(false);
     expect(schema.safeParse(engineering).error?.issues[0]).toMatchObject({ path: ["shots", 0, "direction"] });
     expect(schema.safeParse({ ...output, shots: [{ ...output.shots[0], cameraMotion: "" }, output.shots[1]] }).error?.issues)
       .toContainEqual(expect.objectContaining({ path: ["shots", 0, "cameraMotion"] }));
+    expect(schema.safeParse({ ...output, shots: [{ ...output.shots[0], endBlocking: "" }, output.shots[1]] }).error?.issues)
+      .toContainEqual(expect.objectContaining({ path: ["shots", 0, "endBlocking"] }));
     return { data: schema.parse(output) };
   });
 
@@ -218,7 +226,8 @@ it("binds shot props to H3 Picture slots and resolves only the actual speaker's 
   expect(input.shots[0].dialogue[0]).toMatchObject({ originalLine: "เปิดดูสิ", tone, actionDuringSpeech });
   expect(input.ending).toBe(editedEnding);
   expect(input.shots[1]).toMatchObject({ action: "มาลีชูซองให้เห็น", camera: "กล้องเลื่อนตามมือที่ชูซอง",
-    direction: { carryIn: "มือขวามาลียังชูซองอยู่", endBlocking: editedEnding } });
+    direction: { carryIn: "มือขวามาลียังชูซองอยู่", endBlocking: editedEnding },
+    blockingToTranslate: { carryIn: "มือขวามาลียังชูซองอยู่" } });
 
   const clip: Clip = db.save.mock.calls[0][1].$set.clips[0];
   expect(clip.referenceSlots?.at(-1)).toEqual({ index: 4, name: "Envelope", role: "prop", resourceKey: propImageKey(String(propId)) });
@@ -235,11 +244,15 @@ it("binds shot props to H3 Picture slots and resolves only the actual speaker's 
   const firstShot = clip.videoPrompt.indexOf("\n\n[Shot 1]");
   const secondShot = clip.videoPrompt.indexOf("\n\n[Shot 2]");
   expect(clip.videoPrompt.slice(firstShot, secondShot)).toContain("Both already stand close beside the desk");
+  expect(clip.videoPrompt.slice(firstShot, secondShot)).toContain(`Blocking at cut: ${localCutTranslation}`);
+  expect(clip.videoPrompt.slice(secondShot)).toContain(`Blocking at start: ${localCutTranslation}\nAction in progress: The envelope continues upward in her right hand.`);
   expect(clip.videoPrompt.slice(secondShot)).not.toContain("Opening continuity:");
   expect(clip.videoPrompt).toContain("During the line, <Subject 1> lifts the envelope while speaking.");
   expect(clip.videoPrompt).toContain("Sound: The envelope rustles as she lifts it.");
   expect(clip.videoPrompt.indexOf("Cut to the listener after Mali finishes the line.")).toBeGreaterThan(clip.videoPrompt.indexOf("เปิดดูสิ</d>"));
   expect(clip.videoPrompt).toContain("Vocal direction: Give “เปิด” more weight to prompt a decision. During the line,");
+  expect(clip.videoPrompt).toContain("A curtain shifts slightly in the background.");
+  expect(clip.videoPrompt).toContain("The curtain continues to shift.");
   expect(clip.audioReferenceSlots).toEqual([{ index: 1, subject: 1, characterId: String(speakerId), name: "มาลี" }]);
   expect(clip.videoPrompt).toContain("AUDIO REFERENCES\n<Audio 1>: <Subject 1> (S1), voice reference.");
   expect(validAudioReferenceBindings(clip.videoPrompt, clip.audioReferenceSlots!)).toBe(true);
@@ -321,7 +334,7 @@ it("keeps a phone caller's dialogue and audio reference without asking for the c
     const output = {
       overview: "A call.", blocking: "The father holds the phone.", soundAndEditing: "Quiet room tone.",
       references: [{ subject: 1, description: "Father" }],
-      shots: [{ order: 1, direction: "The father listens.", sound: "The engine idles under the call.",
+      shots: [{ order: 1, direction: "The father listens.", environmentalActivity: "The engine hums steadily.", sound: "The engine idles under the call.",
         spokenDelivery: [{ lineNumber: 8, language: "Thai", actionDuringSpeech: "He waves." }, { lineNumber: 2, language: "Thai" }] }],
     };
     expect(schema.safeParse({ ...output, shots: [{ ...output.shots[0], sound: "" }] }).error?.issues).toEqual(expect.arrayContaining([
@@ -376,7 +389,7 @@ it("carries the caller's separate location and direct voice into the video promp
     return { data: schema.parse({
       overview: "Fern speaks from the house.",
       references: ["Fern", "Shop", "House"].map((description, i) => ({ subject: i + 1, description })),
-      shots: [{ order: 1, direction: "<Subject 1> speaks into her phone.", spokenDelivery: [{ lineNumber: 1, language: "Thai" }] }],
+      shots: [{ order: 1, direction: "<Subject 1> speaks into her phone.", environmentalActivity: "Quiet room ambience continues.", spokenDelivery: [{ lineNumber: 1, language: "Thai" }] }],
     }) };
   });
   const result = await runShortDramaPrompt({
@@ -406,7 +419,7 @@ it.each([
     expect(JSON.parse(user).shots[0]).toMatchObject({
       vehicleCabinView: view, vehicleCabinReferenceSubject: 1, direction: { cut: "ตัดออกเมื่อรถจอด" },
     });
-    const shot = { order: 1, direction: "The driver sits behind the wheel.", cut: "Cut once the vehicle stops.", vehicleCabinView: "rear", spokenDelivery: [] };
+    const shot = { order: 1, direction: "The driver sits behind the wheel.", environmentalActivity: "The engine idles quietly.", startBlocking: "The driver is seated at the steering wheel.", cut: "Cut once the vehicle stops.", vehicleCabinView: "rear", spokenDelivery: [] };
     const output = { overview: "The van is ready.", references: [{ subject: 1, description: "Car cabin." }], shots: [shot] };
     expect(schema.safeParse({ ...output, shots: [{ ...shot, direction: "The driver sits on screen right." }] }).error?.issues)
       .toContainEqual(expect.objectContaining({ path: ["shots", 0, "direction"] }));

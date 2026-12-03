@@ -13,7 +13,8 @@ import { runShortDramaPrompt, type CharacterReference, type DramaScene, type Pro
 import { assembleDY } from "../templates/dy.js";
 import { usesLatinVideoDirection, usesLatinVideoPrompt, videoPromptStructure } from "../utils/videoPromptLanguage.js";
 import { outfitImageKeys } from "../utils/imageReferenceKeys.js";
-import { hasMissingClipPrompts } from "../utils/videoClipInputs.js";
+import { hasMissingClipPrompts, shouldGenerateRemainingPrompt } from "../utils/videoClipInputs.js";
+import { planShotBlocking, screenRelativeSide } from "../utils/shotBlocking.js";
 import { knownLatinCharacterName, LatinCharacterName } from "../utils/videoReferenceNames.js";
 import { cameraAngleFromDirection, cameraMovementDirection, cameraSetupDirection, isPortraitRatio, type CameraMovementType, type CameraSetup, type DramaCameraAngle, type PortraitFraming } from "../utils/dramaCamera.js";
 import { continuesFromNeighbor, validateSceneCameraHandoff } from "./sceneCameraHandoff.js";
@@ -37,7 +38,10 @@ const ShotVisualResult = z.object({
     camera: z.string(),        // e.g. "slow push-in, eye-level"
     lighting: z.string(),      // e.g. "warm backlight, soft shadows"
     description: z.string(),   // rich visual description with tokens
+    environmentalActivity: z.string().trim().min(1).refine(usesLatinVideoDirection),
+    startBlocking: z.string().trim().refine(usesLatinVideoDirection).default(""),
     endBlocking: z.string().trim().refine(usesLatinVideoDirection).default(""),
+    carryIn: z.string().trim().refine(usesLatinVideoDirection).default(""),
   })).min(1),
 });
 
@@ -79,13 +83,16 @@ export async function runPromptGeneration(
     cameraMovementType?: CameraMovementType;
     cameraMovement?: string;
     portraitFraming?: PortraitFraming | null;
-    direction?: { blocking: string; endBlocking?: string; performance: string; cut: string; backgroundActivity: string };
+    locationId?: Types.ObjectId;
+    direction?: { blocking: string; endBlocking?: string; carryIn?: string; performance: string; cut: string; backgroundActivity: string };
     characterIds: Types.ObjectId[];
     propIds: Types.ObjectId[];
     dialogue: Array<{ speakerId?: Types.ObjectId; lineTh?: string; tone?: string; source: string }>;
   }>;
   const previous = await validateSceneCameraHandoff(baseScene, s3shots);
   const continuing = continuesFromNeighbor(baseScene, previous);
+  const previousEndBlocking = continuing ? previous?.endBlocking : undefined;
+  const blockingPlan = planShotBlocking(s3shots, baseScene.locationId, previousEndBlocking);
 
   // resolve propIds → prop names per shot
   const allPropIds = [...new Set(s3shots.flatMap(sh => sh.propIds?.map(id => id.toString()) ?? []))];
@@ -104,7 +111,7 @@ export async function runPromptGeneration(
   const latinNames = new Map(characters.map(character => [String(character._id), knownLatinCharacterName(character)]));
   const charContext = characters.map(c => {
     const name = latinNames.get(String(c._id));
-    return `- ID: ${c._id} | name: ${c.name}${name ? ` | Latin spelling: ${name}` : ""}`;
+    return `- ID: ${c._id} | name: ${c.name}${name ? ` | Latin spelling: ${name}` : ""} | performance profile: ${JSON.stringify({ personality: c.personality, performanceStyle: c.performanceStyle, voice: { pace: c.voice?.pace, defaultEmotion: c.voice?.defaultEmotion, speechHabits: c.voice?.speechHabits } })}`;
   }).join("\n");
 
   const propContext = props.length > 0
@@ -146,6 +153,7 @@ export async function runPromptGeneration(
       sh.portraitFraming && isPortraitRatio(styleGuide?.aspectRatio ?? "16:9")
         ? `  portrait framing to preserve: ${JSON.stringify(sh.portraitFraming)}` : null,
       sh.direction ? `  planned direction: ${JSON.stringify(sh.direction)}` : null,
+      `  blocking to translate: ${JSON.stringify(blockingPlan[i].blockingToTranslate)}`,
       shotPropNames[i].length ? `  props: ${shotPropNames[i].join(", ")}` : null,
       `  emotion: ${sh.emotion || "neutral"}`,
       tones ? `  dialogue_tone: ${tones}` : null,
@@ -176,13 +184,14 @@ For EACH of the ${s3shots.length} shots above, provide:
   • subject positions and body language using {{char:ID}} / {{loc:${locationId}}} tokens
   • key visual details (clothing, environment elements, and the props listed for this shot, referenced by {{prop:NAME}})
   • emotional atmosphere matching the shot's emotion and mood
+  • environmentalActivity: a separate brief natural background or environmental cue appropriate to this shot; use fitting ambient sound if visible activity is inappropriate
   • continuity of action, positions and eyelines from the previous shot, following the planned cut
   • the approved portrait framing, focal characters and near/far placement when supplied
   • DO NOT include dialogue text here
 
 Also provide scene-level fields: title, sceneType, summary, visualTone, soundscape, music, retentionNotes
 Return characterNames keyed by ID for each character that has no Latin spelling above. Romanize the actual supplied name, for example ฟ้า → Fah; translate a family designation only if it is the actual Bible name.
-When the plan supplies direction.endBlocking, translate it to the shot's endBlocking as a plain English snapshot, without clip-local subject numbers. Return empty openingBlocking when there is no previous end state.
+Translate every field in "blocking to translate" into the identically named shot field (startBlocking, endBlocking or carryIn). Use plain English names without clip-local subject numbers. Anchor positions to the set, retaining posture, eyeline and held props. The app copies the end state into the next shot when it shares the same set, so don't restate or contradict it in description. Treat a carryIn as motion already underway, without restarting it. Leave unsupplied fields empty.
 
 ## Return JSON:
 {
@@ -191,7 +200,7 @@ When the plan supplies direction.endBlocking, translate it to the shot's endBloc
   "retentionNotes": { "<characterId>": "what to preserve visually" },
   "characterNames": { "<characterId>": "Latin spelling of the supplied name" },
   "shots": [
-    { "order": 1, "camera": "...", "lighting": "...", "description": "...", "endBlocking": "" },
+    { "order": 1, "camera": "...", "lighting": "...", "description": "...", "environmentalActivity": "...", "startBlocking": "", "endBlocking": "", "carryIn": "" },
     ...exactly ${s3shots.length} shots...
   ]
 }`;
@@ -202,8 +211,13 @@ When the plan supplies direction.endBlocking, translate it to the shot's endBloc
     schema: ShotVisualResult.refine(visual =>
       (!continuing || !previous?.endBlocking || !!visual.openingBlocking) &&
       [...latinNames].every(([id, name]) => !!(name ?? visual.characterNames[id])) &&
-      s3shots.every(shot => !shot.direction?.endBlocking ||
-        visual.shots.some(output => output.order === shot.order && !!output.endBlocking)),
+      s3shots.every((shot, i) => {
+        const output = visual.shots.find(item => item.order === shot.order);
+        const { startBlocking, endBlocking, carryIn } = blockingPlan[i].blockingToTranslate;
+        return output && [
+          [startBlocking, output.startBlocking], [endBlocking, output.endBlocking], [carryIn, output.carryIn],
+        ].every(([source, translated]) => !source || (!!translated && !screenRelativeSide.test(translated)));
+      }),
       "Translate all supplied opening and ending blocking snapshots into English and fill characterNames for IDs without a Latin spelling."),
     temperature: 0.3,
     maxTokens: 8000,
@@ -232,12 +246,15 @@ When the plan supplies direction.endBlocking, translate it to the shot's endBloc
         note: undefined,
       },
       camera: vis?.camera ?? "",
-      endBlocking: vis?.endBlocking,
+      sameSetAsPrevious: blockingPlan[i].sameSetAsPrevious,
+      startBlocking: blockingPlan[i].blockingToTranslate.startBlocking ? vis?.startBlocking : undefined,
+      endBlocking: blockingPlan[i].blockingToTranslate.endBlocking ? vis?.endBlocking : undefined,
+      carryIn: blockingPlan[i].blockingToTranslate.carryIn ? vis?.carryIn : undefined,
       cameraSetup: sh.cameraSetup,
       cameraMovementType: sh.cameraMovementType,
       cameraAngle: sh.cameraAngle ?? cameraAngleFromDirection(sh.camera),
       lighting: vis?.lighting ?? "",
-      description: vis?.description ?? translatedActions[i] ?? "",
+      description: [vis?.description ?? translatedActions[i] ?? "", vis?.environmentalActivity].filter(Boolean).join(" "),
       dialogue,
       charactersInShot: sh.characterIds.map(id => id.toString()).filter(id => charIdToId.has(id)),
       propsInShot: shotPropNames[i],
@@ -300,8 +317,10 @@ When the plan supplies direction.endBlocking, translate it to the shot's endBloc
 
   const clipCode = (i: number) => `${sc.sceneCode}-C${String(i + 1).padStart(2, "0")}`;
   const existingClips = new Map((baseScene.clips ?? []).flatMap(clip => clip.clipCode ? [[clip.clipCode, clip] as const] : []));
-  const pending = assembledClips.flatMap((clip, index) =>
-    missingOnly && existingClips.get(clipCode(index))?.videoPrompt?.trim() ? [] : [{ clip, index }]);
+  const pending = assembledClips.flatMap((clip, index) => {
+    const existing = existingClips.get(clipCode(index));
+    return missingOnly && existing && !shouldGenerateRemainingPrompt(existing, baseScene.shotReferenceKeys) ? [] : [{ clip, index }];
+  });
   if (missingOnly && (baseScene.clips ?? []).some(previous => {
     const i = assembledClips.findIndex((_, index) => clipCode(index) === previous.clipCode);
     if (i < 0) return true;
@@ -352,10 +371,8 @@ When the plan supplies direction.endBlocking, translate it to the shot's endBloc
   checkAiCancellation();
   const update = { $set: { videoPromptDraft: draft, clips: merged,
     totalDurationSec: merged.reduce((sum, clip) => sum + (clip.durationSec ?? 0), 0) } };
-  if (missingOnly) {
-    const result = await Scene.updateOne({ _id: sceneId, updatedAt: baseScene.updatedAt }, update);
-    if (!result.matchedCount) throw new Error("ซีนเปลี่ยนระหว่างสร้างพรอมป์ กรุณาลองสร้างพรอมป์ที่เหลืออีกครั้ง");
-  } else await Scene.findByIdAndUpdate(sceneId, update);
+  const result = await Scene.updateOne({ _id: sceneId, updatedAt: baseScene.updatedAt }, update);
+  if (!result.matchedCount) throw new Error("ซีนเปลี่ยนระหว่างสร้างพรอมป์ กรุณาลองสร้างอีกครั้ง");
 
   const pendingNumbers = pending.map(({ index }) => `Clip ${index + 1}:`);
   return { clips, validationErrors: missingOnly ? validationErrors.filter(error => pendingNumbers.some(prefix => error.startsWith(prefix))) : validationErrors };

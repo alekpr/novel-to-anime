@@ -102,10 +102,10 @@ export function ShotTimingSlider({ durations, minimums, minClip, disabled, dirty
       <p className="text-xs text-gray-500">ลากปลายช็อตเพื่อปรับความยาว ช็อตถัดไปจะเลื่อนตามและคงความยาวเดิม</p>
       {message && <p role="alert" className="text-xs text-red-700">{message}</p>}
       {dirty && <div className="flex flex-wrap gap-2 border-t border-divider pt-3">
-        <button type="button" disabled={disabled || !canSave} onClick={onSave}
-          className="rounded-full app-primary-action px-4 py-1.5 text-xs font-medium disabled:opacity-50">{saving ? 'กำลังบันทึก…' : 'บันทึกเวลา'}</button>
-        <button type="button" disabled={saving} onClick={onReset}
-          className="rounded-full px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-50">คืนเวลาเดิม</button>
+        <button data-action="confirm" type="button" disabled={disabled || !canSave} onClick={onSave}
+          className="rounded-full px-4 py-1.5 text-xs font-medium disabled:opacity-50">{saving ? 'กำลังบันทึก…' : 'บันทึกเวลา'}</button>
+        <button data-action="secondary" type="button" disabled={saving} onClick={onReset}
+          className="rounded-full px-3 py-1.5 text-xs font-medium disabled:opacity-50">คืนเวลาเดิม</button>
       </div>}
     </section>
   )

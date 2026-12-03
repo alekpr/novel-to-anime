@@ -90,8 +90,9 @@ export async function promptRoutes(app: FastifyInstance) {
     if (!ep) return reply.code(404).send({ error: "Episode not found" });
 
     const scenes = await Scene.find({ episodeId: id })
-      .select(`_id sceneCode dramaBeat shotsApproved estDurationSec generatedDialogueRemoved${missingOnly ? " clips.videoPrompt" : ""}`)
-      .sort({ order: 1 }).lean<Pick<DramaScene, "_id" | "sceneCode" | "dramaBeat" | "shotsApproved" | "estDurationSec" | "generatedDialogueRemoved" | "clips">[]>();
+      .select(`_id sceneCode dramaBeat shotsApproved estDurationSec generatedDialogueRemoved${missingOnly
+        ? " shotReferenceKeys clips.videoPrompt clips.stale clips.referenceSlots.resourceKey clips.promptRevision.kind" : ""}`)
+      .sort({ order: 1 }).lean<Pick<DramaScene, "_id" | "sceneCode" | "dramaBeat" | "shotsApproved" | "estDurationSec" | "generatedDialogueRemoved" | "shotReferenceKeys" | "clips">[]>();
     if (scenes.length === 0) return reply.code(400).send({ error: "No scenes found" });
     const targets = missingOnly ? scenes.filter(hasMissingClipPrompts) : scenes;
     if (!targets.length) return { total: 0, results: [] };

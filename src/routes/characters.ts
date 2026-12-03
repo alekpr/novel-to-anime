@@ -121,6 +121,53 @@ export async function characterRoutes(app: FastifyInstance) {
     return c;
   });
 
+  app.post("/characters/:id/analyze-performance", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!isObjectIdOrHexString(id)) return reply.code(404).send({ error: "ไม่พบตัวละคร" });
+    const character = await Character.findOne({ _id: id, status: { $ne: "merged" } }).lean();
+    if (!character) return reply.code(404).send({ error: "ไม่พบตัวละคร" });
+    const episodes = await Episode.find({ projectId: character.projectId }).sort({ number: 1 })
+      .select("number title paragraphs").lean();
+    const names = [character.name, ...(character.aliases ?? [])].filter((name): name is string => typeof name === "string" && !!name.trim());
+    const excerpts = episodes.flatMap(episode => {
+      const paragraphs = episode.paragraphs ?? [];
+      const selected = new Set<number>();
+      paragraphs.forEach((paragraph, index) => {
+        if (names.some(name => paragraph.text?.includes(name))) {
+          for (let i = Math.max(0, index - 2); i <= Math.min(paragraphs.length - 1, index + 2); i++) selected.add(i);
+        }
+      });
+      return [...selected].sort((a, b) => a - b).map(index => `EP${episode.number} ${episode.title}: ${paragraphs[index].text ?? ""}`);
+    });
+    const source = excerpts.join("\n\n").slice(0, 60000);
+    if (!source.trim()) return reply.code(422).send({ error: "ไม่พบชื่อตัวละครในบทที่นำเข้า จึงยังวิเคราะห์จากบทไม่ได้" });
+    const resultSchema = z.object({
+      personality: z.string().default(""), performanceStyle: z.string().default(""),
+      pace: z.string().default(""), defaultEmotion: z.string().default(""),
+      speechHabits: z.array(z.string()).default([]),
+    });
+    const { data } = await callStructured({
+      system: "วิเคราะห์ตัวละครจากบทภาษาไทย ตอบ JSON เท่านั้น ใช้หลักฐานจากบท แยกข้ออนุมานอย่างชัดเจน ไม่แต่งข้อเท็จจริง ให้แนวทางการแสดงและจังหวะพูดที่นำไปใช้ได้จริง หากหลักฐานไม่พอให้เว้นช่องนั้นว่าง บุคลิกเป็นแนวโน้มพื้นฐานที่ปรับตามสถานการณ์ ไม่กำหนดอารมณ์เหมือนกันทุกซีน",
+      user: JSON.stringify({ character: { name: character.name, aliases: character.aliases, personality: character.personality, performanceStyle: character.performanceStyle, voice: character.voice }, source, output: { personality: "นิสัยและแรงจูงใจ", performanceStyle: "สีหน้า ท่าทาง และวิธีแสดงออก", pace: "จังหวะการพูด", defaultEmotion: "น้ำเสียงพื้นฐาน", speechHabits: ["ลักษณะการพูด"] } }),
+      schema: resultSchema, temperature: 0.2,
+    });
+    checkAiCancellation();
+    const fields: [string, string | string[]][] = [
+      ["personality", data.personality.trim()], ["performanceStyle", data.performanceStyle.trim()],
+      ["voice.pace", data.pace.trim()], ["voice.defaultEmotion", data.defaultEmotion.trim()],
+      ["voice.speechHabits", data.speechHabits.map(value => value.trim()).filter(Boolean)],
+    ];
+    const updated: string[] = [];
+    for (const [field, value] of fields) {
+      if (!value.length) continue;
+      const empty = Array.isArray(value) ? [{ [field]: { $exists: false } }, { [field]: null }, { [field]: { $size: 0 } }]
+        : [{ [field]: { $exists: false } }, { [field]: null }, { [field]: /^\s*$/ }];
+      const result = await Character.updateOne({ _id: id, status: { $ne: "merged" }, $or: empty }, { $set: { [field]: value } });
+      if (result.modifiedCount) updated.push(field);
+    }
+    return { updated, character: await Character.findById(id) };
+  });
+
   app.patch("/characters/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
     const c = await Character.findOneAndUpdate({ _id: id, status: { $ne: "merged" } }, req.body as object, { new: true });

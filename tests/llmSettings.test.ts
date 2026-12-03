@@ -4,10 +4,15 @@ import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { healthRoutes } from "../src/routes/health.js";
 
 const db = vi.hoisted(() => ({ find: vi.fn(), update: vi.fn(), check: vi.fn() }));
-vi.mock("../src/config/index.js", () => ({ config: {
-  llm: { provider: "openai", model: "gpt-6.1-terra", apiKey: "test-secret", baseUrl: "https://api.openai.com/v1" },
-  rh: { apiKey: "", baseUrl: "" },
-} }));
+vi.mock("../src/config/index.js", () => {
+  const options = {
+    openai: { provider: 'openai', model: 'gpt-6.1-terra', apiKey: 'test-secret', baseUrl: 'https://api.openai.com/v1' },
+    gemini: { provider: 'gemini', model: 'gemini-3.8-flash', apiKey: 'gemini-secret', baseUrl: 'https://example.com' },
+    deepseek: { provider: 'deepseek', model: 'deepseek-chat', apiKey: '', baseUrl: 'https://example.com' },
+  };
+  const config = { llm: options.openai as typeof options[keyof typeof options], rh: { apiKey: '', baseUrl: '' } };
+  return { config, llmProviderConfig: (provider: keyof typeof options) => options[provider], setActiveLlmProvider: (provider: keyof typeof options) => { config.llm = options[provider] } };
+});
 vi.mock("../src/models/LlmSettings.js", () => ({ LlmSettings: { findById: db.find, updateOne: db.update } }));
 vi.mock("../src/llm/client.js", () => ({ callStructured: db.check, LLMRequestError: class extends Error {} }));
 vi.mock("../src/services/runningHub.service.js", () => ({ readRunningHubSettings: async () => ({}) }));
@@ -47,4 +52,13 @@ it("rejects a model from another provider and reports disconnected storage", asy
   ready.mockReturnValue(0);
   expect((await setModel("gpt-6.2-sol")).statusCode).toBe(503);
   expect(db.update).not.toHaveBeenCalled();
+});
+
+it('switches to an available provider and refuses one without a key', async () => {
+  const response = await app.inject({ method: 'PUT', url: '/settings/llm/provider', payload: { provider: 'gemini' } });
+  expect(response.statusCode).toBe(200);
+  expect(db.update).toHaveBeenCalledWith({ _id: '__active_provider' }, { $set: { provider: 'gemini' } }, { upsert: true });
+  expect((await settings()).json()).toMatchObject({ llmProvider: 'gemini', llmModel: 'gemini-3.8-flash' });
+  expect((await app.inject({ method: 'PUT', url: '/settings/llm/provider', payload: { provider: 'deepseek' } })).statusCode).toBe(400);
+  expect((await settings()).json().llmProvider).toBe('gemini');
 });

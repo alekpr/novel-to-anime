@@ -3,6 +3,7 @@ import api from '../lib/api'
 
 interface AppSettings {
   llmProvider: string
+  llmProviders: { id: string; configured: boolean }[]
   llmModel: string
   llmModelOptions: string[]
   llmKeySet: boolean

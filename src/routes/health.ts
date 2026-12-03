@@ -1,10 +1,10 @@
 import { FastifyInstance } from "fastify";
 import mongoose from "mongoose";
 import { z } from "zod";
-import { config } from "../config/index.js";
+import { config, llmProviderConfig } from "../config/index.js";
 import { callStructured, LLMRequestError } from "../llm/client.js";
 import { readRunningHubSettings } from "../services/runningHub.service.js";
-import { llmModelOptions, readLlmModelPreference, saveLlmModelPreference } from "../services/llmSettings.service.js";
+import { llmModelOptions, readLlmModelPreference, saveLlmModelPreference, saveLlmProvider } from "../services/llmSettings.service.js";
 
 const connectionCheck = z.object({ ok: z.literal(true) });
 const llmSettingsInput = z.object({ model: z.string().trim().min(1).max(200) });
@@ -31,6 +31,7 @@ export async function healthRoutes(app: FastifyInstance) {
     const rhKeySet = !!rhSettings.apiKey;
     return {
       llmProvider: config.llm.provider,
+      llmProviders: (['openai', 'gemini', 'deepseek'] as const).map(id => ({ id, configured: !!llmProviderConfig(id).apiKey })),
       llmModel: preferredModel ?? config.llm.model,
       llmModelOptions: llmModelOptions(),
       llmBaseUrl: config.llm.baseUrl,
@@ -42,6 +43,15 @@ export async function healthRoutes(app: FastifyInstance) {
       maxConcurrentImage: config.rh.maxConcurrentImage,
       maxConcurrentVideo: config.rh.maxConcurrentVideo,
     };
+  });
+
+  app.put('/settings/llm/provider', async (req, reply) => {
+    const input = z.object({ provider: z.enum(['openai', 'gemini', 'deepseek']) }).safeParse(req.body);
+    if (!input.success) return reply.code(400).send({ error: 'เลือกผู้ให้บริการ AI จากรายการ' });
+    if (!llmProviderConfig(input.data.provider).apiKey) return reply.code(400).send({ error: 'ยังไม่ได้ตั้ง API Key ของผู้ให้บริการนี้ใน .env' });
+    if (mongoose.connection.readyState !== 1) return reply.code(503).send({ error: 'MongoDB ยังไม่เชื่อมต่อ กรุณาลองอีกครั้ง' });
+    await saveLlmProvider(input.data.provider);
+    return { llmProvider: input.data.provider };
   });
 
   app.put("/settings/llm", async (req, reply) => {

@@ -337,7 +337,9 @@ At the first instant, preserve the actors' positions relative to landmarks, dist
   const charContext = toPromptNames(JSON.stringify(sceneChars.map(character => ({
     name: character.name,
     personality: character.personality,
+    performanceStyle: character.performanceStyle,
     speechHabits: character.voice?.speechHabits,
+    voice: character.voice && { pace: character.voice.pace, defaultEmotion: character.voice.defaultEmotion, pitch: character.voice.pitch, timbre: character.voice.timbre, accent: character.voice.accent },
     ...(shortDrama && {
       pace: character.voice?.pace,
       sampleLines: character.voice?.sampleLines?.slice(0, 2),
@@ -565,7 +567,7 @@ ${toPromptNames(sceneText)}
       "cameraSetup": { "focalLengthMm": 65, "framing": "${portrait ? "medium close-up" : "medium-wide shot"}", "depthOfField": "บอกระดับระยะชัด สิ่งที่ชัด และฉากหลังที่ยังต้องอ่านได้" },
       "cameraAngle": "${shortDrama ? "three-quarter" : "side-profile"}",${portrait ? `\n      "portraitFraming": { "layout": "single", "focusCharacterNames": [${useGemini ? '"CHAR_1"' : '"ชื่อตัวละคร"'}], "placement": "ตัวละครอยู่ระยะหน้า มีพื้นที่ด้านที่หันมอง" },` : ""}
       "durationSec": 4,
-      "direction": { "carryIn": "การเคลื่อนไหวที่เริ่มมาแล้วและดำเนินต่อทันที หรือค่าว่าง", "blocking": "ตำแหน่ง/ทิศ/พร็อพ", "endBlocking": "ท่า ตำแหน่งเทียบกับฉาก ระยะระหว่างคน ทิศมอง และของในมือในเฟรมสุดท้าย", "performance": "การเล่นร่วมกันของตัวละครที่มีผลต่อช็อต หรือค่าว่างเมื่อไม่มีนักแสดง", "cut": "ชนิด/จังหวะตัด", "backgroundActivity": "การเคลื่อนไหวของคนหรือสิ่งแวดล้อมนอกจุดสนใจที่เห็นในเฟรม หรือค่าว่าง" },
+      "direction": { "carryIn": "การเคลื่อนไหวที่เริ่มมาแล้วและดำเนินต่อทันที หรือค่าว่าง", "blocking": "ตำแหน่ง/ทิศ/พร็อพ", "endBlocking": "ท่า ตำแหน่งเทียบกับฉาก ระยะระหว่างคน ทิศมอง และของในมือในเฟรมสุดท้าย", "performance": "การเล่นร่วมกันของตัวละครที่มีผลต่อช็อต หรือค่าว่างเมื่อไม่มีนักแสดง", "cut": "ชนิด/จังหวะตัด", "backgroundActivity": "กิจกรรมคน สิ่งของ หรือสิ่งแวดล้อมที่เหมาะกับช็อต หรือเสียงบรรยากาศเมื่อไม่มีการเคลื่อนไหวที่เหมาะสม" },
       "breakQuality": "hard",
       ${charNameField},
       "propNames": [],
@@ -876,6 +878,9 @@ Approved caller-side location names: ${JSON.stringify([...callerLocationsByName.
     }
   });
   const validatedSchema = schema.superRefine(({ shots }, ctx) => {
+    shots.forEach((shot, index) => {
+      if (!shot.direction?.backgroundActivity?.trim()) ctx.addIssue({ code: "custom", path: ["shots", index, "direction", "backgroundActivity"], message: "Describe a context-appropriate background or environmental activity in every shot, or fitting ambient sound if no visible movement is appropriate." });
+    });
     if (requestedShotCount && shots.length !== requestedShotCount) {
       ctx.addIssue({ code: "custom", path: ["shots"], message: `Return exactly ${requestedShotCount} requested numbered shots in order.` });
     }

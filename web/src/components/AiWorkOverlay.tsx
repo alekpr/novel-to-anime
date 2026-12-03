@@ -33,8 +33,8 @@ function WorkList({ work }: { work: readonly AiWork[] }) {
         <li key={index} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-100 px-3 py-2">
           <span className="min-w-0 break-words text-sm font-medium text-gray-700">{item.label}</span>
           <button type="button" onClick={() => void confirmAiCancellation([item])}
-            className="palette-action palette-action-small" data-tone="coral">
-            <Icon name="close" className="size-3.5" /> ยกเลิกงาน AI
+            className="action-button action-button-small" data-action="danger">
+            <Icon name="close" className="size-3.5" /> {item.cancelLabel ?? 'ยกเลิกงาน AI'}
           </button>
         </li>
       ))}
@@ -47,8 +47,8 @@ export function AiWorkMinimizedButton({ embedded = false }: { embedded?: boolean
   if (count === 0) return null
   return (
     <button type="button" onClick={restore}
-      className={`palette-action inline-flex max-w-[calc(100vw-1.5rem)] ${embedded ? 'mr-auto' : 'fixed right-3 bottom-3 z-50 shadow-lg sm:right-5 sm:bottom-5'}`}
-      data-tone="periwinkle">
+      className={`action-button inline-flex max-w-[calc(100vw-1.5rem)] ${embedded ? 'mr-auto' : 'fixed right-3 bottom-3 z-50 shadow-lg sm:right-5 sm:bottom-5'}`}
+      data-action="primary">
       <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-current motion-safe:animate-pulse" />
       เปิดหน้าต่าง AI ({count})
       <Icon name="chevronUp" className="size-3.5" />
@@ -89,7 +89,7 @@ export function AiWorkDisplay({ children }: { children: ReactNode }) {
             <header className="flex flex-wrap items-center justify-between gap-2">
               <h2 id="ai-work-title" role="status" className="text-lg font-semibold tracking-tight sm:text-xl">AI กำลังทำงาน</h2>
               <button type="button" onClick={minimize} autoFocus
-                className="palette-action palette-action-small" data-tone="blue" aria-label="ย่อหน้าต่าง AI">
+                className="action-button action-button-small" data-action="secondary" aria-label="ย่อหน้าต่าง AI">
                 <Icon name="chevronDown" className="size-4" /> ย่อหน้าต่าง
               </button>
             </header>

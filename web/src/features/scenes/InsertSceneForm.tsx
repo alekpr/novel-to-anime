@@ -137,19 +137,19 @@ export function InsertSceneForm({ projectId, positions, references, busy, error,
                 const lineTh = event.target.value
                 setLines(current => current.map(item => item.id === line.id ? { ...item, lineTh } : item))
               }} className={fieldClass} />
-              <button type="button" onClick={() => setLines(current => current.filter(item => item.id !== line.id))}
-                className="min-h-9 justify-self-end bg-red-50 px-3 py-1.5 text-red-700 hover:bg-red-100">ลบบทพูด</button>
+              <button data-action="danger" type="button" onClick={() => setLines(current => current.filter(item => item.id !== line.id))}
+                className="min-h-9 justify-self-end px-3 py-1.5">ลบบทพูด</button>
             </div>
           ))}
-          <button type="button" disabled={!selectedCast.length || lines.length >= 20} title="เลือกตัวละครก่อนเพิ่มบทพูด"
+          <button data-action="secondary" type="button" disabled={!selectedCast.length || lines.length >= 20} title="เลือกตัวละครก่อนเพิ่มบทพูด"
             onClick={() => setLines(current => [...current, { id: crypto.randomUUID(), speakerId: selectedCast[0]._id, lineTh: '' }])}
-            className="min-h-9 justify-self-start bg-slate-100 px-3 py-1.5 font-medium text-gray-700 hover:bg-slate-200 disabled:opacity-40">+ เพิ่มบทพูด</button>
+            className="min-h-9 justify-self-start px-3 py-1.5 font-medium disabled:opacity-40">+ เพิ่มบทพูด</button>
         </div>
       </fieldset>
       {error && <p role="alert" className="text-red-700">{error}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-divider pt-3">
-        <button type="button" disabled={busy} onClick={onClose} className="min-h-10 bg-slate-100 px-4 py-2 font-medium text-gray-700 hover:bg-slate-200">ยกเลิก</button>
-        <button type="submit" disabled={!valid || busy} className="app-primary-action inline-flex min-h-10 items-center gap-1.5 px-4 py-2 font-semibold disabled:opacity-40">
+        <button data-action="secondary" type="button" disabled={busy} onClick={onClose} className="min-h-10 px-4 py-2 font-medium">ยกเลิก</button>
+        <button data-action="confirm" type="submit" disabled={!valid || busy} className="inline-flex min-h-10 items-center gap-1.5 px-4 py-2 font-semibold disabled:opacity-40">
           <Icon name="check" className="size-4" /> {busy ? 'กำลังบันทึก…' : 'บันทึกซีนใหม่'}
         </button>
       </div>

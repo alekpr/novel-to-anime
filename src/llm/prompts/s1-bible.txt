@@ -43,6 +43,7 @@ If a character belongs to a faction, their outfit should reference the faction's
 `"live-action film character reference sheet, multiple views, front/side/back, [base appearance] wearing [outfit details], white background, photorealistic, full body"`
 
 **personality** — Thai or English, describe character traits, motivations, speech style
+**performanceStyle** — describe observable facial expressions, gestures and emotional restraint grounded in the story; voice.pace, voice.defaultEmotion and voice.speechHabits describe speaking rhythm and vocal manner. Mark reasonable inferences as such. Keep these flexible enough to follow the scene and character development.
 
 **needsReview** — set true only if you genuinely cannot determine if this is a new character or an existing one from the Bible
 

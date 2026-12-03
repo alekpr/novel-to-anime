@@ -160,16 +160,20 @@ async function refreshReferencePrompts(projectId: string, slot: ReferenceSlot, l
   const prompt = { videoPrompt: /\S/ };
   const key = JSON.stringify(slot);
   const resourceKey = legacy?.formerKeys?.length ? { $in: [key, ...legacy.formerKeys] } : key;
-  const keyedClips = { clips: { $elemMatch: { ...prompt, "referenceSlots.resourceKey": resourceKey } } };
+  const keyedClips = [
+    { clips: { $elemMatch: { ...prompt, "referenceSlots.resourceKey": resourceKey } } },
+    { shotReferenceKeys: resourceKey,
+      clips: { $elemMatch: { ...prompt, stale: true, "promptRevision.kind": { $ne: "manual" } } } },
+  ];
   // Older prompts can resolve an unambiguous ref label in the same scene.
-  const matches = legacy ? {
-    $or: [keyedClips, {
+  const matches = {
+    $or: [...keyedClips, ...(legacy ? [{
       ...(slot[0] === "location"
         ? { $or: [{ locationId: slot[1] }, { "dramaBeat.supportingLocationIds": slot[1] }] }
         : { characterIds: slot[1] }),
       clips: { $elemMatch: { ...prompt, referenceSlots: { $elemMatch: { role: legacy.role, name: legacy.name, resourceKey: null } } } },
-    }],
-  } : keyedClips;
+    }] : [])],
+  };
   const scenes = await Scene.find({ projectId, ...matches }).select("_id episodeId sceneCode").lean<AffectedScene[]>();
   if (!scenes.length) return [];
 

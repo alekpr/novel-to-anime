@@ -66,13 +66,13 @@ function ProjectSettingsDialog({ projectId, onClose }: { projectId: string; onCl
       <div className="bg-white rounded-xl shadow-xl w-full max-w-md p-6 space-y-4" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 className="font-semibold text-base">Project Settings</h2>
-          <button aria-label="ปิด" onClick={onClose} className="text-gray-400 hover:text-gray-600 text-lg leading-none"><Icon name="close" /></button>
+          <button data-action="secondary" aria-label="ปิด" onClick={onClose} className="text-lg leading-none grid size-8 shrink-0 place-items-center"><Icon name="close" /></button>
         </div>
         <ProjectStyleFields value={styleGuide} onChange={setStyleGuide} />
         <div className="flex justify-end gap-2 pt-1">
-          <button onClick={onClose} className="px-3 py-1.5 text-sm border rounded hover:bg-gray-50">ยกเลิก</button>
-          <button onClick={() => save.mutate()} disabled={save.isPending}
-            className="px-4 py-1.5 text-sm app-primary-action rounded disabled:opacity-40">
+          <button data-action="secondary" onClick={onClose} className="px-3 py-1.5 text-sm rounded">ยกเลิก</button>
+          <button data-action="confirm" onClick={() => save.mutate()} disabled={save.isPending}
+            className="px-4 py-1.5 text-sm rounded disabled:opacity-40">
             {save.isPending ? 'กำลังบันทึก…' : 'บันทึก'}
           </button>
         </div>
@@ -86,19 +86,21 @@ export function EpisodeWorkspace({ projectId }: Props) {
   const { episodeId: paramEpId } = useParams<{ episodeId?: string }>()
   const [searchParams, setSearchParams] = useSearchParams()
   const reviewSource = searchParams.get('review') === '1'
+  const requestedStep = STEPS.find(item => item.key === searchParams.get('step'))?.key
   const qc = useQueryClient()
   const [episodeId, setEpisodeId] = useState<string | null>(paramEpId ?? null)
-  const [step, setStep] = useState<StepKey>(episodeId && !reviewSource ? 'bible' : 'import')
-  const [selectedShotsSceneId, setSelectedShotsSceneId] = useState<string | null>(null)
+  const [step, setStep] = useState<StepKey>(requestedStep ?? (episodeId && !reviewSource ? 'bible' : 'import'))
+  const [selectedShotsSceneId, setSelectedShotsSceneId] = useState<string | null>(() => searchParams.get('scene'))
   const [openDataPanels, setOpenDataPanels] = useState<ReadonlySet<string>>(() => new Set())
+  const [dataPromptEntrySceneId, setDataPromptEntrySceneId] = useState<string | null>(null)
   const [autoStepped, setAutoStepped] = useState(false)
   const [showProjectSettings, setShowProjectSettings] = useState(false)
   const stepContent = useRef<HTMLDivElement>(null)
   const dataPromptScrollTop = useRef(0)
 
   useLayoutEffect(() => {
-    if (stepContent.current) stepContent.current.scrollTop = step === 'clips' ? dataPromptScrollTop.current : 0
-  }, [step, episodeId])
+    if (stepContent.current) stepContent.current.scrollTop = step === 'clips' && !dataPromptEntrySceneId ? dataPromptScrollTop.current : 0
+  }, [step, episodeId, dataPromptEntrySceneId])
 
   function toggleDataPanel(key: string) {
     setOpenDataPanels(current => {
@@ -112,7 +114,7 @@ export function EpisodeWorkspace({ projectId }: Props) {
   // reset autoStepped เมื่อ episodeId เปลี่ยน
   useEffect(() => {
     setAutoStepped(false)
-    setStep(episodeId && !reviewSource ? 'bible' : 'import')
+    setStep(requestedStep ?? (episodeId && !reviewSource ? 'bible' : 'import'))
   }, [episodeId, reviewSource])
 
   const { data: episode, isError: episodeLoadFailed } = useQuery({
@@ -131,7 +133,7 @@ export function EpisodeWorkspace({ projectId }: Props) {
   // auto-detect ขั้นที่เหมาะสมเมื่อเปิด episode ที่มีอยู่แล้ว (ทำครั้งเดียว)
   useEffect(() => {
     if (!statusData || autoStepped || !episodeId) return
-    const firstNonApproved = !reviewSource && statusData.steps.find(s =>
+    const firstNonApproved = !requestedStep && !reviewSource && statusData.steps.find(s =>
       s.key !== 'images' && s.status !== 'approved',
     )
     if (firstNonApproved) {
@@ -154,7 +156,19 @@ export function EpisodeWorkspace({ projectId }: Props) {
   function goToStep(next: StepKey) {
     if (next === step) return
     const parallel = (step === 'bible' && next === 'scenes') || (step === 'scenes' && next === 'bible')
-    changeAiTab(() => setStep(next), parallel ? ['images', 'scenes'] : [])
+    changeAiTab(() => {
+      if (next === 'clips') {
+        const sceneId = step === 'shots' ? selectedShotsSceneId : null
+        setDataPromptEntrySceneId(sceneId)
+        if (sceneId) {
+          setOpenDataPanels(current => new Set([
+            ...[...current].filter(key => key.startsWith('clip:')),
+            `scene:${sceneId}`,
+          ]))
+        }
+      }
+      setStep(next)
+    }, parallel ? ['images', 'scenes'] : [])
   }
 
   function goNext() {
@@ -162,12 +176,17 @@ export function EpisodeWorkspace({ projectId }: Props) {
     if (idx < STEPS.length - 1) goToStep(STEPS[idx + 1].key)
   }
   const currentIdx = STEPS.findIndex(s => s.key === step)
+  const returnParams = new URLSearchParams(searchParams)
+  returnParams.set('step', step)
+  if (selectedShotsSceneId) returnParams.set('scene', selectedShotsSceneId)
+  else returnParams.delete('scene')
+  const settingsUrl = `/settings?${new URLSearchParams({ returnTo: `${window.location.pathname}?${returnParams}` })}`
 
   return (
     <div className="flex h-dvh flex-col overflow-clip bg-workspace">
       {/* Header */}
       <div className="app-shell-bar flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-3 sm:px-6">
-        <a href="/" onClick={event => { event.preventDefault(); changeAiTab(() => { window.location.href = '/' }) }} className="rounded-full bg-blue-50 px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-100"><Icon name="arrowLeft" className="mr-1 size-3.5" /> โปรเจกต์</a>
+        <a data-action="secondary" href="/" onClick={event => { event.preventDefault(); changeAiTab(() => { window.location.href = '/' }) }} className="rounded-full px-3 py-1.5 text-sm font-medium"><Icon name="arrowLeft" className="mr-1 size-3.5" /> โปรเจกต์</a>
         <span className="text-gray-400">/</span>
         <span className="font-medium text-sm">
           {episode ? `EP${episode.number} – ${episode.title}` : 'Episode'}
@@ -175,9 +194,9 @@ export function EpisodeWorkspace({ projectId }: Props) {
         <div className="ml-auto flex shrink-0 items-center gap-3">
           <AiProviderBadge />
           <ThemeSwitcher />
-          <button onClick={() => setShowProjectSettings(true)}
-            className="rounded-full px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-100"><Icon name="settings" className="mr-1 size-3.5" /> Project</button>
-          <a href="/settings" onClick={event => { event.preventDefault(); changeAiTab(() => { window.location.href = '/settings' }) }} className="rounded-full px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-100"><Icon name="settings" className="mr-1 size-3.5" /> Settings</a>
+          <button data-action="secondary" onClick={() => setShowProjectSettings(true)}
+            className="rounded-full px-2.5 py-1.5 text-xs font-medium"><Icon name="settings" className="mr-1 size-3.5" /> Project</button>
+          <a data-action="secondary" href={settingsUrl} onClick={event => { event.preventDefault(); changeAiTab(() => { window.location.href = settingsUrl }) }} className="rounded-full px-2.5 py-1.5 text-xs font-medium"><Icon name="settings" className="mr-1 size-3.5" /> Settings</a>
         </div>
       </div>
 
@@ -187,10 +206,19 @@ export function EpisodeWorkspace({ projectId }: Props) {
         current={currentIdx}
         onSelect={(i) => goToStep(STEPS[i].key)}
       />
+      {imageResources.needsReconnect && (
+        <div role="status" className="flex shrink-0 flex-wrap items-center gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">
+          <span>เชื่อมโฟลเดอร์ {imageResources.folderName} อีกครั้งเพื่อใช้ภาพอ้างอิงและบันทึกวิดีโอ</span>
+          <button data-action="primary" type="button" disabled={imageResources.busy !== null}
+            onClick={() => void imageResources.reconnectFolder()} className="px-3 py-1.5 text-xs font-semibold">
+            เชื่อมโฟลเดอร์อีกครั้ง
+          </button>
+        </div>
+      )}
       {step !== 'bible' && imagesUnlocked && imageResources.missing > 0 && (
         <div role="alert" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">
           หาไฟล์ภาพอ้างอิงของตอนนี้ไม่เจอ {imageResources.missing} รายการ
-          <button type="button" onClick={() => goToStep('bible')} className="font-medium underline">ดูภาพอ้างอิง</button>
+          <button data-action="secondary" type="button" onClick={() => goToStep('bible')} className="font-medium action-inline">ดูภาพอ้างอิง</button>
         </div>
       )}
 
@@ -237,7 +265,8 @@ export function EpisodeWorkspace({ projectId }: Props) {
             onSelectScene={setSelectedShotsSceneId} imageResources={imageResources} />
         )}
         {step === 'clips' && episodeId && (
-          <ClipsStep episodeId={episodeId} resources={imageResources} openPanels={openDataPanels} onTogglePanel={toggleDataPanel} />
+          <ClipsStep episodeId={episodeId} resources={imageResources} openPanels={openDataPanels}
+            entrySceneId={dataPromptEntrySceneId} onTogglePanel={toggleDataPanel} />
         )}
         {episodeId && episode && (step === 'video' || statusData?.steps.some(item => item.key === 'video' && item.status !== 'locked')) && (
           <div hidden={step !== 'video'}>

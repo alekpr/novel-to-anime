@@ -92,6 +92,8 @@ export interface Character {
   name: string
   aliases: string[]
   role: 'main' | 'support' | 'extra' | 'monster'
+  personality?: string
+  performanceStyle?: string
   status: 'draft' | 'approved'
   needsReview?: boolean
   firstAppearanceEp?: number
@@ -103,7 +105,7 @@ export interface Character {
   characterSheetPrompt?: string
   outfits?: { name: string; description: string; usesBaseReference?: boolean; referenceAppearance?: string; outfitPrompt?: string; outfitSheetPrompt?: string; usedInScenes?: string[] }[]
   voice?: {
-    gender?: string; pitch?: string; defaultEmotion?: string; speechHabits?: string[]; sampleLines?: string[]
+    gender?: string; pitch?: string; timbre?: string; accent?: string; pace?: string; defaultEmotion?: string; speechHabits?: string[]; sampleLines?: string[]
     voicePrompt?: string; audioLines?: { tag: string; line: string }[]; audioReference?: string
     elevenLabsVoiceId?: string
   }
@@ -284,6 +286,7 @@ export const charactersApi = {
       `/projects/${projectId}/characters/merge`, { sourceId, targetId },
     ).then(r => r.data),
   update: (id: string, data: Partial<Character>) => api.patch<Character>(`/characters/${id}`, data).then(r => r.data),
+  analyzePerformance: (id: string) => postAi<{ updated: string[]; character: Character }>('AI กำลังวิเคราะห์บุคลิกและการแสดง', `/characters/${id}/analyze-performance`).then(r => r.data),
   approve: (id: string) => api.post<Character>(`/characters/${id}/approve`).then(r => r.data),
   delete: (id: string) => api.delete(`/characters/${id}`).then(r => r.data),
   generateOutfitPrompts: (id: string) => postAi<{ updated: number; character: Character }>('AI กำลังเขียนพรอมป์ชุด', `/characters/${id}/generate-outfit-prompts`, undefined, undefined, 'images').then(r => r.data),

@@ -31,7 +31,7 @@ function VideoHistoryTabs({ history, active, onSelect }: {
         {history.map(h => (
           <button key={h.id} type="button"
             onClick={() => onSelect(h.id)} aria-pressed={h.id === active}
-            className="palette-action palette-action-small" data-tone={h.id === active ? 'blue' : 'periwinkle'}>
+            className="action-button action-button-small" data-action="select">
             {statusDot(h.status)}
             #{h.submitIndex}
             <span className="opacity-75">v{h.promptVersion}</span>
@@ -151,7 +151,7 @@ export function RunningHubClip(
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-ink">ผลลัพธ์วิดีโอ</h3>
           <button type="button" disabled={disabled} onClick={() => send.mutate()}
-            className="palette-action" data-tone="mint">
+            className="action-button" data-action="primary">
             <Icon name={send.isPending ? 'refresh' : 'play'} className={`size-4 ${send.isPending ? 'motion-safe:animate-spin' : ''}`} />
             {send.isPending ? 'กำลังส่งพรอมป์และไฟล์อ้างอิง…' : 'Create Video'}
           </button>
@@ -159,13 +159,13 @@ export function RunningHubClip(
         <p className="text-xs text-slate-600">
           RunningHub · {ratio ?? 'ยังไม่พบสัดส่วนภาพ'} · {duration} วินาที · ภาพพร้อม {slots.length - needed.length - unsupported.length - pendingUpdates.length}/{slots.length}
         </p>
-        {settings && !configured && <button type="button" onClick={onSetup} className="text-sm text-blue-700 underline">ตั้งค่า API Key และ Workflow ก่อนส่ง</button>}
+        {settings && !configured && <button data-action="secondary" type="button" onClick={onSetup} className="text-sm action-inline">ตั้งค่า API Key และ Workflow ก่อนส่ง</button>}
         {tooManyImages && <p role="alert" className="text-sm text-red-700">{PROMPT_IMAGE_LIMIT_MESSAGE}</p>}
         {!tooManyImages && (!validSlots || !validClip) && <p className="text-sm text-amber-800">ตรวจสัดส่วน เวลา และลำดับ Picture ในพรอมป์ของคลิป</p>}
         {pendingUpdates.length > 0 && !resources.isLoading && (
           <p className="text-sm text-amber-800">
             รออัปเดต Ref {pendingUpdates.map(slot => `Picture ${slot.index} · ${slot.name}`).join(', ')}{' '}
-            <button type="button" onClick={onImages} className="font-medium underline">เปิด Bible & Ref</button>
+            <button data-action="secondary" type="button" onClick={onImages} className="font-medium action-inline">เปิด Bible & Ref</button>
           </p>
         )}
         {!validLanguage && <p className="text-sm text-amber-800">
@@ -174,7 +174,7 @@ export function RunningHubClip(
         {needed.length > 0 && !resources.isLoading && (
           <p className="text-sm text-amber-800">
             รอภาพ {needed.map(slot => `Picture ${slot.index} · ${slot.name}`).join(', ')}{' '}
-            <button type="button" onClick={onImages} className="font-medium underline">เปิด Bible & Ref</button>
+            <button data-action="secondary" type="button" onClick={onImages} className="font-medium action-inline">เปิด Bible & Ref</button>
           </p>
         )}
         {unsupported.length > 0 && <p className="text-sm text-amber-800">

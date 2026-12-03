@@ -52,9 +52,9 @@ function SceneCard({ scene, onClick, onDelete, deleteDisabled, selected }: {
           <span className={`text-xs ${scene.dramaBeat && !validDuration ? 'text-orange-700' : 'text-gray-500'}`}>
             {scene.dramaBeat && !validDuration ? 'ต้องแบ่งคลิปใหม่' : `${scene.estDurationSec} วินาที`}
           </span>
-          <button type="button" aria-label={`ลบซีน ${scene.sceneCode}`} disabled={deleteDisabled}
+          <button data-action="danger" type="button" aria-label={`ลบซีน ${scene.sceneCode}`} disabled={deleteDisabled}
             onClick={event => { event.stopPropagation(); onDelete() }}
-            className="rounded border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-40">
+            className="rounded px-2.5 py-1 text-xs font-medium disabled:opacity-40">
             ลบซีน
           </button>
         </div>
@@ -111,9 +111,9 @@ function DeleteSceneDialog({ scene, pending, error, onCancel, onConfirm }: {
         </div>
         {error && <p role="alert" className="rounded bg-red-50 p-2 text-sm text-red-800">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
-          <button type="button" autoFocus disabled={pending} onClick={onCancel} className="rounded border px-3 py-2 text-sm disabled:opacity-40">ยกเลิก</button>
-          <button type="button" disabled={pending} onClick={onConfirm}
-            className="rounded bg-red-700 px-3 py-2 text-sm font-medium text-white hover:bg-red-800 disabled:opacity-40">
+          <button data-action="secondary" type="button" autoFocus disabled={pending} onClick={onCancel} className="rounded px-3 py-2 text-sm disabled:opacity-40">ยกเลิก</button>
+          <button data-action="danger" type="button" disabled={pending} onClick={onConfirm}
+            className="rounded px-3 py-2 text-sm font-medium disabled:opacity-40">
             {pending ? 'กำลังลบซีน…' : 'ยืนยันลบซีน'}
           </button>
         </div>
@@ -269,28 +269,28 @@ export function ScenesStep({ projectId, episodeId, visible, showProgress, imageR
                 วินาที
               </label>
             </fieldset>
-            <button
+            <button data-action="primary"
               type="submit"
               disabled={isAnalyzing || !validDuration || showInsert || deleteScene.isPending}
-              className="px-4 py-2 app-primary-action rounded disabled:opacity-40"
+              className="px-4 py-2 rounded disabled:opacity-40"
             >
               {isAnalyzing ? 'กำลังแบ่งคลิป…' : 'แบ่งคลิปอัตโนมัติ'}
             </button>
             {scenes.length > 0 && !needsReplan && (
-              <button type="button" onClick={onDone} className="px-6 py-2 bg-green-600 text-white rounded hover:bg-green-700">
+              <button data-action="primary" type="button" onClick={onDone} className="px-6 py-2 rounded">
                 ไปขั้น 4 – แบ่งช็อต <Icon name="arrowRight" className="ml-1 size-3.5" />
               </button>
             )}
           </form>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <button type="button" onClick={onImages} className="text-sm font-medium text-blue-700 underline">
+          <button data-action="secondary" type="button" onClick={onImages} className="text-sm font-medium action-inline">
             เตรียมภาพอ้างอิง
           </button>
           {insertPositions.length > 0 && (
-            <button type="button" disabled={isAnalyzing || insertScene.isPending || deleteScene.isPending} aria-expanded={showInsert}
+            <button data-action="secondary" type="button" disabled={isAnalyzing || insertScene.isPending || deleteScene.isPending} aria-expanded={showInsert}
               onClick={() => { insertScene.reset(); setShowInsert(open => !open) }}
-              className="rounded border border-blue-600 px-3 py-2 text-sm font-medium text-blue-700 disabled:opacity-50">
+              className="rounded px-3 py-2 text-sm font-medium disabled:opacity-50">
               {showInsert ? 'ปิดแทรกซีน' : '+ แทรกซีน'}
             </button>
           )}
@@ -357,14 +357,14 @@ export function ScenesStep({ projectId, episodeId, visible, showProgress, imageR
           <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-white px-4 py-2">
             <span className="text-xs font-medium text-gray-600">{selectedScene.sceneCode}</span>
             <div className="flex gap-2">
-              <button
+              <button data-action="secondary"
                 onClick={() => onSelectScene(selectedScene._id)}
                 disabled={needsReplan}
-                className="text-xs px-2 py-1 app-primary-action rounded disabled:opacity-40"
+                className="text-xs px-2 py-1 rounded disabled:opacity-40"
               >
                 ดู Shots <Icon name="arrowRight" className="ml-1 size-3.5" />
               </button>
-              <button aria-label="ปิด" onClick={() => setSelectedSceneId(null)} className="text-gray-400 hover:text-gray-600 text-xs"><Icon name="close" /></button>
+              <button data-action="secondary" aria-label="ปิด" onClick={() => setSelectedSceneId(null)} className="text-xs grid size-8 shrink-0 place-items-center"><Icon name="close" /></button>
             </div>
           </div>
           {selectedScene.dramaBeat?.manualInsert ? (

@@ -62,7 +62,7 @@ export function SceneWardrobePicker({ scene, shots, resources, loadingShots, ref
             : `${images.length} รูป${automatic && images.length ? ' · เลือกอัตโนมัติ' : ''}`}</span>}
           {rows.length > 0 && (
             <button type="submit" form={formId} disabled={!changes.length || disabled || save.isPending}
-              className="palette-action palette-action-small" data-tone="mint">
+              className="action-button action-button-small" data-action="confirm">
               {save.isPending ? 'กำลังบันทึก…' : 'บันทึกชุดของซีน'}
             </button>
           )}

@@ -19,6 +19,7 @@ import { usesLatinVideoDirection, usesLatinVideoPrompt, usesLatinVocalDirection 
 import { knownLatinCharacterName, LatinCharacterName } from "../utils/videoReferenceNames.js";
 import { cameraAngleFromDirection, isPortraitRatio, type CameraMovementType, type CameraSetup, type DramaCameraAngle, type PortraitFraming } from "../utils/dramaCamera.js";
 import { continuesFromNeighbor, validateSceneCameraHandoff } from "./sceneCameraHandoff.js";
+import { planShotBlocking, screenRelativeSide as screenSide } from "../utils/shotBlocking.js";
 import { resolveSceneShotReferences } from "./manualPromptReferences.js";
 import { explicitVehicleCabinView, vehicleCabinDirections, type VehicleCabinView } from "../utils/vehicleCabin.js";
 import { applyWardrobePictureKeys, sceneOutfit, sceneVisualCastIds, useLatestAutomaticPictures, wardrobePictureKeys, type SceneWardrobe } from "../utils/sceneWardrobe.js";
@@ -34,7 +35,6 @@ const DeliveryFields = z.object({
   actionDuringSpeech: SpokenDelivery.refine(usesLatinVideoDirection, directionLanguage),
 });
 const cabinViews = Object.keys(vehicleCabinDirections) as [VehicleCabinView, ...VehicleCabinView[]];
-const screenSide = /\b(?:(?:screen|frame|image)[ -]+(?:left|right)|(?:left|right)(?:-hand)? (?:side )?of (?:the )?(?:screen|frame|image))\b/iu;
 const reversedDrive = /\bleft[ -]hand[ -]driv(?:e|ing)\b/iu;
 const cameraDistance = /\bcamera\b[^.!?\n]{0,100}\b\d+(?:\.\d+)?\s*(?:m|met(?:er|re)s?|cm|feet|ft)\b/iu;
 const driverInNearForeground = /\b(?:driver(?:'s seat)?|steering wheel|wheel rim)\b[^,.!?;]{0,32}\b(?:near side|near foreground|nearest (?:the )?camera)\b/iu;
@@ -55,6 +55,10 @@ const VisualDirection = z.object({
   shots: z.array(z.object({
     order: z.number().int(),
     direction: DirectionText.refine(text => text.length <= 520, "Keep the shot to one or two concise sentences of visible action."),
+    environmentalActivity: DirectionText,
+    startBlocking: OptionalDirection,
+    endBlocking: OptionalDirection,
+    carryIn: OptionalDirection,
     cameraMotion: OptionalDirection.nullish(),
     vehicleCabinView: z.enum(cabinViews).nullish(),
     depthOfField: OptionalDirection,
@@ -137,7 +141,8 @@ export type DramaScene = {
   shotsApproved?: boolean;
   generatedDialogueRemoved?: boolean;
   shotReferenceKeys?: string[];
-  clips: { clipCode?: string; durationSec?: number; shotIds?: Types.ObjectId[]; promptVersion?: number; videoPrompt?: string; stale?: boolean }[];
+  clips: { clipCode?: string; durationSec?: number; shotIds?: Types.ObjectId[]; promptVersion?: number; videoPrompt?: string;
+    stale?: boolean; referenceSlots?: VideoReferenceSlot[]; promptRevision?: { kind?: string } }[];
   dramaBeat?: {
     entry?: string;
     exit?: string;
@@ -155,12 +160,14 @@ export type CharacterReference = {
   _id: Types.ObjectId;
   name: string;
   aliases?: string[];
+  personality?: string;
+  performanceStyle?: string;
   appearanceBlock?: string;
   referenceWardrobe?: string;
   appearance?: { defaultOutfit?: string };
   outfits?: { name: string; outfitPrompt?: string; description?: string; referenceAppearance?: string; usesBaseReference?: boolean }[];
   singleImageReference?: boolean;
-  voice?: { pitch?: string; timbre?: string; accent?: string; audioReference?: string };
+  voice?: { pitch?: string; timbre?: string; accent?: string; pace?: string; defaultEmotion?: string; speechHabits?: string[]; audioReference?: string };
 };
 export type PropReference = {
   _id: Types.ObjectId;
@@ -351,7 +358,8 @@ export async function runShortDramaPrompt(scene: DramaScene) {
     return { subject, name: charactersById.get(id)!.name };
   });
 
-  const approvedShots = shots.map(shot => ({
+  const blockingPlan = planShotBlocking(shots, scene.locationId, previousEndBlocking);
+  const approvedShots = shots.map((shot, i) => ({
     order: shot.order,
     durationSec: shot.durationSec,
     camera: shot.camera,
@@ -367,6 +375,7 @@ export async function runShortDramaPrompt(scene: DramaScene) {
     action: shot.action,
     emotion: shot.emotion,
     direction: shot.direction && { ...shot.direction, cut: outgoingCut(shot.direction.cut) },
+    ...blockingPlan[i],
     sfx: shot.sfx,
     cast: shot.characterIds.map(id => subjectForCharacter.get(id.toString())).filter(Boolean),
     propSubjects: [...new Set((shot.propIds ?? []).map(String))].flatMap(id => {
@@ -381,7 +390,7 @@ export async function runShortDramaPrompt(scene: DramaScene) {
         throw new Error(`ตรวจผู้พูดของ ${shot.shotCode}`);
       }
       const profile = charactersById.get(speakerId)?.voice;
-      const voice = profile && { accent: profile.accent, pitch: profile.pitch, timbre: profile.timbre };
+      const voice = profile && { accent: profile.accent, pitch: profile.pitch, timbre: profile.timbre, pace: profile.pace, defaultEmotion: profile.defaultEmotion, speechHabits: profile.speechHabits };
       return { subject, text: line.lineTh, tone: line.tone, voice, actionDuringSpeech: line.actionDuringSpeech, audioSource: line.audioSource };
     }),
   }));
@@ -405,7 +414,12 @@ export async function runShortDramaPrompt(scene: DramaScene) {
       references: references.map(({ name, role, description, characterName, sourceCharacterName, picture, identityOnly, selectedWardrobe }, i) =>
         ({ subject: i + 1, name, role, description, characterName, sourceCharacterName, identityOnly, selectedWardrobe, ...(picture === false && { picture: false }) })),
       audioOnlySubjects,
-      shots: approvedShots.map(shot => ({
+      characterPerformance: characters.flatMap(character => {
+        const subject = subjectForCharacter.get(String(character._id));
+        return subject ? [{ subject, personality: character.personality, performanceStyle: character.performanceStyle,
+          voice: character.voice && { pace: character.voice.pace, defaultEmotion: character.voice.defaultEmotion, speechHabits: character.voice.speechHabits } }] : [];
+      }),
+      shots: approvedShots.map(({ sameSetAsPrevious, ...shot }) => ({
         ...shot,
         cameraSetup: shot.cameraSetup && { focalLengthMm: shot.cameraSetup.focalLengthMm, framing: shot.cameraSetup.framing,
           depthOfField: shot.cameraSetup.depthOfField, height: shot.cameraSetup.height, tilt: shot.cameraSetup.tilt },
@@ -449,6 +463,14 @@ export async function runShortDramaPrompt(scene: DramaScene) {
         if (!approvedShot) return;
         const path = ["shots", i];
         const cabinView = approvedShot.vehicleCabinView ?? shot.vehicleCabinView;
+        for (const field of ["startBlocking", "endBlocking", "carryIn"] as const) {
+          if (approvedShot.blockingToTranslate[field] && !shot[field]) {
+            issue([...path, field], "Translate the saved physical state for this shot.");
+          }
+          if (reversedDrive.test(shot[field]) || screenSide.test(shot[field])) {
+            issue([...path, field], "Anchor physical positions to the set, props or other people, without assigning screen sides.");
+          }
+        }
         for (const [field, description] of [["direction", shot.direction], ["cameraMotion", shot.cameraMotion ?? ""]] as const) {
           if (cabinView && screenSide.test(description)) {
             issue([...path, field], "Leave left/right screen placement out of this cabin direction. Use vehicle-relative roles; the app inserts the correct screen sides for the camera view.");
@@ -509,7 +531,11 @@ export async function runShortDramaPrompt(scene: DramaScene) {
       locationSubject: shot.locationSubject,
       vehicleCabinView: shot.vehicleCabinView ?? data.shots[i].vehicleCabinView ?? undefined,
       vehicleCabinReferenceSubject: shot.vehicleCabinReferenceSubject,
-      direction: data.shots[i].direction,
+      direction: `${data.shots[i].direction} ${data.shots[i].environmentalActivity}`,
+      startBlocking: (shot.sameSetAsPrevious && approvedShots[i - 1]?.blockingToTranslate.endBlocking && data.shots[i - 1].endBlocking) ||
+        (shot.blockingToTranslate.startBlocking ? data.shots[i].startBlocking : undefined),
+      endBlocking: shot.blockingToTranslate.endBlocking ? data.shots[i].endBlocking : undefined,
+      carryIn: shot.blockingToTranslate.carryIn ? data.shots[i].carryIn : undefined,
       depthOfField: data.shots[i].depthOfField,
       sound: data.shots[i].sound,
       cut: data.shots[i].cut,

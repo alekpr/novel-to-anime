@@ -34,12 +34,12 @@ export function ResourceCardDetails({ name, actions, children, triggerRef, divid
       <div className={hideTrigger && !actions ? 'hidden' : 'px-3 pb-3'}>
         <div className={`flex flex-wrap items-center gap-2 ${divided ? 'border-t border-divider/60 pt-2.5' : ''}`}>
           {actions}
-          <button ref={triggerRef} type="button" hidden={hideTrigger} aria-label={`แก้ไข ${name}`} aria-haspopup="dialog"
+          <button data-action="secondary" ref={triggerRef} type="button" hidden={hideTrigger} aria-label={`แก้ไข ${name}`} aria-haspopup="dialog"
             onClick={() => {
               dialog.current?.showModal()
               setOpen(true)
             }}
-            className={hideTrigger ? 'hidden' : 'ml-auto inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 app-primary-action px-3 py-1.5 text-sm font-semibold'}>
+            className={hideTrigger ? 'hidden' : 'ml-auto inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 px-3 py-1.5 text-sm font-semibold'}>
             <Icon name="pencil" className="size-3.5" />
             แก้ไข
           </button>

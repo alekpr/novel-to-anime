@@ -11,6 +11,7 @@ import { characterImageKey, locationImageKey, propImageKey } from "../utils/imag
 import { exceedsPromptImageLimit, PromptImageLimitError, type VideoReferenceSlot } from "../utils/videoClipInputs.js";
 import { cameraMovementDirection, cameraSetupDirection } from "../utils/dramaCamera.js";
 import { clipOpeningContinuity } from "./clipOpening.js";
+import { shotBlockingLines } from "../utils/shotBlocking.js";
 import { namedCharacterDescription } from "../utils/videoReferenceNames.js";
 
 // ---- Types ----
@@ -86,7 +87,8 @@ export function assembleDY(input: DYAssembleInput): DYAssembleResult {
   for (let ci = 0; ci < clipGroups.length; ci++) {
     const group = clipGroups[ci];
     const clipShots = draft.shots.slice(shotOffset, shotOffset + group.length);
-    const openingBlocking = ci === 0 ? input.openingBlocking : draft.shots[shotOffset - 1].endBlocking ?? "";
+    const openingBlocking = ci === 0 ? input.openingBlocking : clipShots[0].sameSetAsPrevious === false
+      ? undefined : draft.shots[shotOffset - 1].endBlocking ?? "";
     shotOffset += group.length;
 
     const clipDuration = group.reduce((s, sh) => s + sh.durationSec, 0);
@@ -268,8 +270,14 @@ function buildDYPrompt(
     const cameraSetup = sh.cameraSetup ? `${cameraSetupDirection(sh.cameraSetup)} ` : "";
     const movement = cameraMovementDirection(sh.cameraMovementType);
     const camera = sh.camera?.trim() ? `Camera: ${sh.camera.trim().replace(/[.!?]$/, "")}. ` : "";
-    lines.push(`\n[Shot ${i + 1}] ${timeStr}${cameraAngle}${cameraSetup}${movement ? movement + " " : ""}${camera}${desc}${dialogueStr ? " " + dialogueStr : ""}`);
-    if (i === 0 && ctx.openingBlocking !== undefined) lines.push(clipOpeningContinuity(ctx.openingBlocking));
+    const startBlocking = (i > 0 && sh.sameSetAsPrevious !== false && ctx.shots[i - 1].endBlocking) || sh.startBlocking;
+    const continuity = shotBlockingLines({ ...sh, startBlocking }, i === 0 && ctx.openingBlocking !== undefined && (ctx.openingBlocking || !startBlocking)
+      ? clipOpeningContinuity(ctx.openingBlocking) : undefined);
+    const header = `\n[Shot ${i + 1}] ${timeStr}${cameraAngle}${cameraSetup}${movement ? movement + " " : ""}${camera}`;
+    const action = `${desc}${dialogueStr ? " " + dialogueStr : ""}`;
+    if (continuity.opening.length) lines.push(header.trimEnd(), ...continuity.opening, action);
+    else lines.push(header + action);
+    if (continuity.ending) lines.push(continuity.ending);
     timeMs += sh.durationSec * 1000;
   }
 

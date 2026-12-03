@@ -60,10 +60,10 @@ export function RenameProjectDialog({ project, onClose }: { project: Project; on
           </p>
         )}
         <div className="flex flex-wrap justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={rename.isPending}
-            className="rounded-xl border border-slate-200 px-4 py-2 text-sm hover:bg-slate-50 disabled:opacity-50">ยกเลิก</button>
-          <button type="submit" disabled={!canSave || rename.isPending}
-            className="rounded-xl app-primary-action px-4 py-2 text-sm font-semibold disabled:opacity-50">
+          <button data-action="secondary" type="button" onClick={onClose} disabled={rename.isPending}
+            className="rounded-xl px-4 py-2 text-sm disabled:opacity-50">ยกเลิก</button>
+          <button data-action="confirm" type="submit" disabled={!canSave || rename.isPending}
+            className="rounded-xl px-4 py-2 text-sm font-semibold disabled:opacity-50">
             {rename.isPending ? 'กำลังบันทึก…' : 'บันทึกชื่อ'}
           </button>
         </div>

@@ -24,16 +24,16 @@ function ElevenLabsVoiceField({ char, onRefresh }: { char: Character; onRefresh:
           placeholder="วาง Voice ID จาก elevenlabs.io/app/voice-lab"
           className="flex-1 rounded border px-2 py-1.5 text-xs font-mono text-slate-700 placeholder:text-slate-300"
         />
-        <button type="button"
+        <button data-action="confirm" type="button"
           onClick={() => save.mutate(input.trim())}
           disabled={save.isPending || !dirty}
-          className="shrink-0 rounded bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-700 disabled:opacity-40">
+          className="shrink-0 rounded px-3 py-1.5 text-xs font-medium disabled:opacity-40">
           {save.isPending ? '…' : saved ? 'บันทึกแล้ว' : 'บันทึก'}
         </button>
         {current && (
-          <button aria-label="ลบ" type="button" onClick={() => { setInput(''); save.mutate('') }}
+          <button data-action="danger" aria-label="ลบ" type="button" onClick={() => { setInput(''); save.mutate('') }}
             disabled={save.isPending}
-            className="shrink-0 rounded border border-red-200 px-2 py-1.5 text-xs text-red-500 hover:bg-red-50 disabled:opacity-40"><Icon name="close" /></button>
+            className="shrink-0 rounded px-2 py-1.5 text-xs disabled:opacity-40"><Icon name="close" /></button>
         )}
       </div>
       {save.isError && <p className="text-xs text-red-600">{(save.error as any)?.response?.data?.error ?? 'บันทึกไม่สำเร็จ'}</p>}
@@ -84,8 +84,8 @@ export function CharacterAudioDetails({ char, onRefresh }: { char: Character; on
       {/* บทพูด */}
       <div className="flex items-center justify-between">
         <span className="text-xs font-medium text-gray-500">บทพูดอ้างอิงเสียง</span>
-        <button onClick={() => regenVoice.mutate()} disabled={regenVoice.isPending}
-          className="text-xs px-2 py-1 bg-purple-600 text-white rounded hover:bg-purple-700 disabled:opacity-40 flex items-center gap-1">
+        <button data-action="primary" onClick={() => regenVoice.mutate()} disabled={regenVoice.isPending}
+          className="text-xs px-2 py-1 rounded disabled:opacity-40 flex items-center gap-1">
           {regenVoice.isPending ? 'กำลังสร้าง…' : 'Generate บทพูด'}
         </button>
       </div>
@@ -116,16 +116,16 @@ export function CharacterAudioDetails({ char, onRefresh }: { char: Character; on
           {hasAudio ? (
             <>
               <span className="text-xs text-green-700 bg-green-50 border border-green-200 rounded px-2 py-1">พร้อม</span>
-              <button type="button" onClick={() => inputRef.current?.click()} disabled={uploading}
-                className="text-xs px-2 py-1 border rounded hover:bg-gray-50 disabled:opacity-40">
+              <button data-action="secondary" type="button" onClick={() => inputRef.current?.click()} disabled={uploading}
+                className="text-xs px-2 py-1 rounded disabled:opacity-40">
                 {uploading ? 'อัปโหลด…' : '↑ เปลี่ยนไฟล์'}
               </button>
-              <button aria-label="ลบ" type="button" onClick={handleDelete} disabled={uploading}
-                className="text-xs px-2 py-1 text-red-500 border border-red-200 rounded hover:bg-red-50 disabled:opacity-40"><Icon name="close" /></button>
+              <button data-action="danger" aria-label="ลบ" type="button" onClick={handleDelete} disabled={uploading}
+                className="text-xs px-2 py-1 rounded disabled:opacity-40"><Icon name="close" /></button>
             </>
           ) : (
-            <button type="button" onClick={() => inputRef.current?.click()} disabled={uploading}
-              className="text-xs px-2 py-1 border border-dashed border-gray-300 rounded hover:bg-gray-50 disabled:opacity-40 text-gray-500">
+            <button data-action="secondary" type="button" onClick={() => inputRef.current?.click()} disabled={uploading}
+              className="text-xs px-2 py-1 rounded disabled:opacity-40">
               {uploading ? 'อัปโหลด…' : 'Upload Audio Ref'}
             </button>
           )}
