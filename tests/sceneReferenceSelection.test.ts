@@ -24,12 +24,21 @@ const resources = {
 };
 const scene = {
   characterIds: [lead, caller], locationId: location,
-  dramaBeat: { entry: "", exit: "", supportingLocationIds: [support._id], wardrobe: [{ characterId: lead._id, outfit: "สูท" }] },
+  dramaBeat: { entry: "", exit: "", supportingLocationIds: [support._id], wardrobe: [{ characterId: lead._id, outfit: "สูท", outfitKey: plannedOutfit, source: "auto" as const, reason: "ฉากสัมภาษณ์" }] },
 };
 const shots = [{
   characterIds: [lead], locationId: location, propIds: [prop._id],
   dialogue: [{ speakerId: caller, lineTh: "รับสายด้วย", source: "original" as const, audioSource: "phone" as const, reviewed: true }],
 }];
+
+it('keeps both selected pictures for a character changing outfits', () => {
+  const transition = { ...scene, dramaBeat: { ...scene.dramaBeat,
+    wardrobe: [{ characterId: lead._id, outfit: 'ชุดเดิม', outfitKey: firstOutfit }],
+    outfitChanges: [{ characterId: lead._id, fromKey: firstOutfit, toKey: plannedOutfit }] } };
+  const selection = sceneReferenceSelection(transition, shots, resources, new Map());
+  expect(selection).toContain(firstOutfit);
+  expect(selection).toContain(plannedOutfit);
+});
 
 it("checks ready visual references from the scene plan and current shots before a prompt exists", () => {
   expect(sceneReferenceSelection(scene, shots, resources, new Map())).toEqual([
@@ -77,7 +86,7 @@ it("updates the saved prompt's automatic outfit and keeps manual choices through
   expect(sceneReferenceSelection({ ...activeScene, shotReferenceKeys: [] }, shots, resources, new Map())).toEqual([]);
 });
 
-it("switches the wardrobe to a checked outfit and returns to the latest outfit when it is unchecked", () => {
+it("switches the wardrobe to a checked outfit and clears the override when it is unchecked", () => {
   const saved = [{ characterId: lead._id, outfit: "สูท", outfitKey: plannedOutfit }];
   const active = { ...scene, shotReferenceKeys: [plannedOutfit], dramaBeat: { ...scene.dramaBeat, wardrobe: saved } };
   const choose = toggleSceneReference(new Map(), [firstOutfit, plannedOutfit], firstOutfit, true);
@@ -92,7 +101,7 @@ it("switches the wardrobe to a checked outfit and returns to the latest outfit w
   expect(unchecked).toEqual([]);
   const automatic = wardrobeFromReferenceEdits([lead], saved, unchecked, edited);
   expect(automatic[0].outfitKey).toBeUndefined();
-  expect(sceneOutfit(lead, automatic[0]).outfit?.name).toBe("สูท");
+  expect(sceneOutfit(lead, automatic[0]).outfit?.name).toBe("ชุดเดิม");
 });
 
 it("uses the saved shots for the visual cast, without bringing back characters from the earlier clip plan", () => {

@@ -30,6 +30,7 @@ export function MergeCharacterForm({ projectId, source, candidates, onMerged, on
     if (target && !merge.isPending) merge.mutate(target._id)
   }}>
     <h3 className="text-sm font-semibold">Merge ตัวละคร “{source.name}”</h3>
+    <p className="text-sm text-gray-600">เลือกเฉพาะตัวละครที่เป็นคนเดียวกัน หากไม่มีรายการที่ตรงกัน ให้ยกเลิกและกด “ตรวจแล้ว”</p>
     <label className="block space-y-1 text-sm">
       <span>ตัวละครหลักที่จะเก็บ</span>
       <select autoFocus required value={targetId} onChange={event => setTargetId(event.target.value)}

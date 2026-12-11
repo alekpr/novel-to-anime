@@ -39,6 +39,8 @@ const characterSchema = new Schema({
   role: { type: String, enum: ["main", "support", "extra", "monster"], default: "support" },
   age: String,
   personality: String,
+  visualPersonality: String,
+  visualWardrobe: String,
   performanceStyle: String,
   relationships: [relationshipSchema],
   firstAppearanceEp: Number,

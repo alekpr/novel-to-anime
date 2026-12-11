@@ -42,7 +42,7 @@ export async function runBibleExtraction(
       aliases: c.aliases,
       outfitNames: (c.outfits ?? []).map(o => o.name),
     })),
-    existingLocs.map((l) => ({ name: l.name, aliases: l.aliases })),
+    existingLocs.map((l) => ({ name: l.name, aliases: l.aliases, description: l.description, locationBlock: l.locationBlock })),
     existingFactions.map((f) => ({ name: f.name, costumePrompt: f.costumePrompt })),
     existingProps.map((p) => ({ name: p.name }))
   );
@@ -319,7 +319,7 @@ async function mergeFactions(
 
 function buildBibleContext(
   chars: Array<{ name: string; aliases: string[]; outfitNames: string[] }>,
-  locs: Array<{ name: string; aliases: string[] }>,
+  locs: Array<{ name: string; aliases: string[]; description?: string; locationBlock?: string }>,
   factions: Array<{ name: string; costumePrompt: string }>,
   props: Array<{ name: string }> = []
 ): string {
@@ -328,7 +328,7 @@ function buildBibleContext(
     const outfits = c.outfitNames.length > 0 ? ` [known outfits: ${c.outfitNames.join(", ")}]` : "";
     return `- ${c.name}${outfits}`;
   }).join("\n");
-  const locList = locs.map((l) => `- ${l.name}`).join("\n");
+  const locList = locs.map((l) => `- ${l.name}${l.aliases?.length ? ` (aliases: ${l.aliases.join(", ")})` : ""}: ${(l.description || l.locationBlock || "").slice(0, 500)}`).join("\n");
   const facList = factions.map((f) => `- ${f.name}: ${f.costumePrompt}`).join("\n");
   const propList = props.map((p) => `- ${p.name}`).join("\n");
   return `Existing characters:\n${charList || "(none)"}\n\nExisting locations:\n${locList || "(none)"}\n\nExisting factions/costumes:\n${facList || "(none)"}\n\nExisting props:\n${propList || "(none)"}`;
@@ -343,6 +343,7 @@ ${bibleContext}
 ${novelText}
 
 ## Instructions
+- Match recurring locations by story context, aliases, physical details and their role across episodes. Reuse the exact existing Bible name for the same place; do not invent a separate location simply because the episode changes. Keep distinct places separate when evidence differs or is uncertain.
 - Extract ALL new characters, locations, factions, and props from this episode — including monsters, creatures, beasts, demons, or spirits (use role: "monster")
 - For existing characters (listed above): include them ONLY if they appear in a NEW outfit not listed in [known outfits]. Include only the new outfit(s) in their outfits array
 - Extract ALL factions/groups that share a costume (sect ranks, unit types, etc.)

@@ -37,6 +37,7 @@ export function assembleShortDramaH3(input: {
   blocking: string;
   openingBlocking?: string;
   soundAndEditing: string;
+  outfitChanges?: { subject: number; targetSubject: number; targetDescription: string }[];
   shots: DirectedShot[];
   aspectRatio?: string;
   artStyle?: string;
@@ -64,8 +65,11 @@ export function assembleShortDramaH3(input: {
     const name = input.references[subject - 1]?.characterName;
     return `S${speaker} is ${name ? name + ", " : ""}<Subject ${subject}>.`;
   });
-  const wardrobe = input.references.flatMap((reference, i) => reference.wardrobe ?
+  const changingSubjects = new Set((input.outfitChanges ?? []).map(change => change.subject));
+  const wardrobe = input.references.flatMap((reference, i) => reference.wardrobe && !changingSubjects.has(i + 1) ?
     [`Wardrobe for <Subject ${i + 1}>: ${reference.wardrobe.replace(/\s+/gu, " ").trim()}`] : []);
+  const changes = (input.outfitChanges ?? []).map(({ subject, targetSubject, targetDescription }) =>
+    `For <Subject ${subject}>, start in the initial outfit${input.references[subject - 1]?.wardrobe ? `: ${input.references[subject - 1].wardrobe}` : ' shown in the initial reference'}. Change to the target outfit described by <Subject ${targetSubject}>: ${targetDescription}. Both references show the same person; <Subject ${targetSubject}> is clothing reference only, not another character. Follow the approved shot action for when and how the change occurs; carry an unfinished change across the cut and keep the new outfit after the change.`);
   const timeRange = shotTimeline(input.shots);
   const durationSec = timeRange.at(-1)!.end;
 
@@ -125,6 +129,7 @@ export function assembleShortDramaH3(input: {
     `${durationSec} seconds, ${frame}. ${input.artStyle ?? "Live-action contemporary Thai film"}. Cinematic coverage. ${input.overview}`,
     ...(subjectLines.length ? [["SUBJECT REFERENCES", ...subjectLines].join("\n")] : []),
     ...(wardrobe.length ? [["Keep the following wardrobe throughout the clip. These selections take precedence over clothing shown in photos or other shot notes.", ...wardrobe].join("\n")] : []),
+    ...(changes.length ? [["OUTFIT CHANGES", ...changes].join("\n")] : []),
     ...(audioReferences.length ? [["AUDIO REFERENCES", ...audioReferences].join("\n")] : []),
     ...(input.blocking || speakers.size ? [[
       "FIXED BLOCKING AND SPEAKER LOCK",

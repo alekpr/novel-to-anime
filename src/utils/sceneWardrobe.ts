@@ -1,6 +1,6 @@
 import { characterReferenceKeys, outfitImageKeys } from "./imageReferenceKeys.js";
 
-export type SceneWardrobe = { characterId: unknown; outfit: string; outfitKey?: string };
+export type SceneWardrobe = { characterId: unknown; outfit: string; outfitKey?: string; source?: "auto" | "manual"; reason?: string };
 type WardrobeCharacter = {
   _id: unknown;
   singleImageReference?: boolean;
@@ -13,7 +13,7 @@ export function sceneVisualCastIds<T>(plannedIds: readonly T[], shots: readonly 
 
 export function sceneOutfit(character: WardrobeCharacter, selection?: SceneWardrobe) {
   const keys = outfitImageKeys({ ...character, _id: String(character._id) });
-  const index = selection?.outfitKey ? keys.indexOf(selection.outfitKey) : keys.length - 1;
+  const index = selection?.outfitKey ? keys.indexOf(selection.outfitKey) : 0;
   const outfit = character.outfits?.[index];
   return { index, outfit, key: keys[index], pictureKey: character.singleImageReference ? characterReferenceKeys(character)[0] : keys[index] };
 }
@@ -31,9 +31,8 @@ export function wardrobePictureKeys(characters: readonly WardrobeCharacter[], wa
 
 export function useLatestAutomaticPictures(keys: readonly string[], characters: readonly WardrobeCharacter[],
   wardrobe: readonly SceneWardrobe[]) {
-  const manual = new Set(wardrobe.filter(choice => choice.outfitKey).map(choice => String(choice.characterId)));
-  const pictures = new Map(characters.filter(character => !manual.has(String(character._id)))
-    .map(character => [String(character._id), sceneOutfit(character).pictureKey]));
+  const choices = new Map(wardrobe.map(choice => [String(choice.characterId), choice]));
+  const pictures = new Map(characters.map(character => [String(character._id), sceneOutfit(character, choices.get(String(character._id))).pictureKey]));
   return [...new Set(keys.map(key => pictures.get(wardrobeReferenceCharacterId(key) ?? "") ?? key))];
 }
 

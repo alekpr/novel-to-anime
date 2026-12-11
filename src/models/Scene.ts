@@ -52,6 +52,14 @@ const sceneSchema = new Schema({
   mood: String,
   characterIds: [{ type: Types.ObjectId, ref: "Character" }],
   sourceRange: { fromParagraph: Number, toParagraph: Number },
+  scriptOverride: { type: new Schema({
+    action: String,
+    dialogue: [{ _id: false, speakerId: { type: Types.ObjectId, ref: "Character" }, speakerName: String, lineTh: String,
+      audioSource: { type: String, enum: OFFSCREEN_AUDIO_SOURCES } }],
+    comment: String, continuity: String, actionSeconds: Number,
+  }, { _id: false }), default: undefined },
+  scriptNeedsShots: { type: Boolean, default: false },
+  outfitsNeedShots: { type: Boolean, default: false },
   estDurationSec: Number,
   dramaBeat: {
     type: new Schema({
@@ -80,7 +88,9 @@ const sceneSchema = new Schema({
       closingAngle: { type: String, enum: DRAMA_CAMERA_ANGLES },
       clipDurationsSec: { type: [Number], default: undefined },
       supportingLocationIds: [{ type: Types.ObjectId, ref: "Location" }],
-      wardrobe: [{ _id: false, characterId: { type: Types.ObjectId, ref: "Character" }, outfit: String, outfitKey: String }],
+      wardrobe: [{ _id: false, characterId: { type: Types.ObjectId, ref: "Character" }, outfit: String, outfitKey: String,
+        source: { type: String, enum: ["auto", "manual"] }, reason: String }],
+      outfitChanges: { type: [{ _id: false, characterId: { type: Types.ObjectId, ref: "Character" }, fromKey: String, toKey: String }], default: undefined },
     }, { _id: false }),
     default: undefined,
   },

@@ -31,7 +31,7 @@ async function invalidateShotApproval(sceneId: unknown) {
   await Scene.findByIdAndUpdate(sceneId, { shotsApproved: false, "clips.$[].stale": true });
 }
 
-type ApprovalScene = DramaScene & { projectId: Types.ObjectId };
+type ApprovalScene = DramaScene & { projectId: Types.ObjectId; scriptNeedsShots?: boolean; outfitsNeedShots?: boolean };
 type TimingShot = { _id: Types.ObjectId; order: number; durationSec: number; dialogue?: { lineTh?: string }[] };
 type StoredDialogueLine = {
   speakerId?: Types.ObjectId; lineTh?: string; tone?: string; actionDuringSpeech?: string; audioSource?: OffscreenAudioSource; source?: string; reviewed?: boolean;
@@ -46,6 +46,12 @@ const ShotReferencesInput = z.object({
   referenceKeys: z.array(z.string().min(1).max(1000)).max(MAX_REFERENCE_IMAGES),
   editedOutfitIds: z.array(z.string().regex(/^[a-f\d]{24}$/i)).max(100).default([]),
 });
+const ShotGenerationReferences = z.object({
+  referenceKeys: z.array(z.string().min(1).max(1000)).max(MAX_REFERENCE_IMAGES).optional(),
+  references: z.object({ labels: z.array(z.string().trim().min(1).max(240)).min(1).max(MAX_REFERENCE_IMAGES),
+    jpeg: z.string().min(12).max(2_000_000).regex(/^\/9j\/[a-zA-Z0-9+/]+={0,2}$/) }).strict().optional(),
+}).strict().refine(({ referenceKeys, references }) => referenceKeys === undefined ? !references :
+  new Set(referenceKeys).size === referenceKeys.length && referenceKeys.length === (references?.labels.length ?? 0));
 type ClipDialogueShot = Omit<TimingShot, "dialogue"> & {
   action?: string; emotion?: string; direction?: DialogueTarget["direction"]; dialogue: StoredDialogueLine[];
 };
@@ -413,6 +419,8 @@ export async function shotRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string };
     const scene = await Scene.findById(id).lean<ApprovalScene>();
     if (!scene) return reply.code(404).send({ error: "ไม่พบฉาก" });
+    if (scene.scriptNeedsShots) return reply.code(409).send({ error: "บทของคลิปเปลี่ยนแล้ว กรุณาสร้างช็อตใหม่ก่อนอนุมัติ" });
+    if (scene.outfitsNeedShots) return reply.code(409).send({ error: "การเปลี่ยนชุดเปลี่ยนแล้ว กรุณาสร้างช็อตใหม่ก่อนอนุมัติ" });
     if (hasInvalidDramaScenes([scene])) return reply.code(409).send({ error: DRAMA_REPLAN_MESSAGE });
 
     const approve = async () => {
@@ -501,10 +509,17 @@ export async function shotRoutes(app: FastifyInstance) {
   });
 
   // generate shots for a single scene
-  app.post("/scenes/:id/generate-shots", async (req, reply) => {
+  app.post("/scenes/:id/generate-shots", { bodyLimit: 2_020_000 }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const scene = await Scene.findById(id).lean();
+    const scene = await Scene.findById(id).lean<ApprovalScene & { shotReferenceKeys?: string[] }>();
     if (!scene) return reply.code(404).send({ error: "Scene not found" });
+    const input = ShotGenerationReferences.safeParse(req.body ?? {});
+    if (!input.success) return reply.code(400).send({ error: "ตรวจภาพอ้างอิงที่เลือกอีกครั้ง" });
+    if (input.data.referenceKeys) {
+      const saved = scene.shotReferenceKeys;
+      if (!saved || saved.length !== input.data.referenceKeys.length || saved.some((key: string, i: number) => key !== input.data.referenceKeys![i]))
+        return reply.code(409).send({ error: "รายการ Ref เปลี่ยนแล้ว กรุณาบันทึกก่อนสร้างช็อต" });
+    }
     if (hasInvalidDramaScenes([scene])) return reply.code(409).send({ error: DRAMA_REPLAN_MESSAGE });
 
     const episode = await Episode.findById(scene.episodeId).lean();
@@ -514,7 +529,10 @@ export async function shotRoutes(app: FastifyInstance) {
 
     try {
       return await withProjectActivity(String(scene.projectId), async () => {
-        const result = await buildShotsForScene(scene, episode, characters);
+        const slots = input.data.referenceKeys && await resolveSceneShotReferences(scene.projectId, input.data.referenceKeys);
+        if (input.data.referenceKeys && !slots) return reply.code(400).send({ error: "มีภาพอ้างอิงที่ใช้ไม่ได้ กรุณาเลือกภาพใหม่" });
+        const references = input.data.references && { ...input.data.references, labels: slots!.map(slot => slot.name) };
+        const result = await buildShotsForScene(scene, episode, characters, undefined, references);
         const shotCount = await Shot.countDocuments({ sceneId: id });
         return { shotCount, tokensIn: result.tokensIn, tokensOut: result.tokensOut, durationAdjustment: result.durationAdjustment };
       });

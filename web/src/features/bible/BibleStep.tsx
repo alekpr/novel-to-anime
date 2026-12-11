@@ -80,6 +80,7 @@ function CharCard({ char, onApprove, onUpdate, onAddOutfit, onDelete, onMerge, o
   const missingPrompts = outfits.filter(outfit => !outfit.outfitPrompt || !outfit.outfitSheetPrompt).length
   const generateOutfits = useMutation({ mutationFn: () => charactersApi.generateOutfitPrompts(char._id), onSuccess: onRefresh })
   const analyzePerformance = useMutation({ mutationFn: () => charactersApi.analyzePerformance(char._id), onSuccess: onRefresh })
+  const analyzeVisual = useMutation({ mutationFn: () => charactersApi.analyzeVisualPersonality(char._id, currentEp || undefined), onSuccess: onRefresh })
 
   async function runAppearanceAction(action: () => Promise<unknown>) {
     setRegenError('')
@@ -145,6 +146,18 @@ function CharCard({ char, onApprove, onUpdate, onAddOutfit, onDelete, onMerge, o
             {analyzePerformance.isSuccess && <p role="status" className="text-xs text-green-700">{analyzePerformance.data.updated.length ? `เติมข้อมูลแล้ว ${analyzePerformance.data.updated.length} ช่อง` : 'ไม่มีช่องว่างที่ AI เติมได้'}</p>}
             {analyzePerformance.isError && <p role="alert" className="text-xs text-red-700">{isAxiosError<{ error?: string }>(analyzePerformance.error) ? analyzePerformance.error.response?.data?.error || 'วิเคราะห์ไม่สำเร็จ กรุณาลองอีกครั้ง' : 'วิเคราะห์ไม่สำเร็จ กรุณาลองอีกครั้ง'}</p>}
             <CardTextField label="นิสัยและแรงจูงใจ" value={char.personality ?? ''} suggestions={PERSONALITY_OPTIONS} onSave={personality => onUpdate({ personality })} />
+            <div className="flex flex-wrap items-center gap-2">
+              <button data-action="primary" type="button" disabled={!char.personality?.trim() || analyzeVisual.isPending}
+                onClick={() => analyzeVisual.mutate()} className="px-3 py-1.5 text-xs font-medium">
+                <Icon name="refresh" className={`mr-1 size-3.5 ${analyzeVisual.isPending ? 'motion-safe:animate-spin' : ''}`} />
+                {analyzeVisual.isPending ? 'กำลังออกแบบ…' : 'AI ออกแบบภาพจากบุคลิก'}
+              </button>
+              <span className="text-xs text-gray-500">ใช้บุคลิกและบริบทของเรื่อง · เก็บข้อมูลและชุดที่กำหนดไว้</span>
+            </div>
+            {analyzeVisual.isSuccess && <p role="status" className="text-xs text-green-700">ออกแบบจากบุคลิกแล้ว · คัดลอก Prompt รูปด้านบนได้เลย</p>}
+            {analyzeVisual.isError && <p role="alert" className="text-xs text-red-700">{isAxiosError<{ error?: string }>(analyzeVisual.error) ? analyzeVisual.error.response?.data?.error || 'ออกแบบไม่สำเร็จ กรุณาลองอีกครั้ง' : 'ออกแบบไม่สำเร็จ กรุณาลองอีกครั้ง'}</p>}
+            {char.visualPersonality && <CardTextField label="บุคลิกในภาพ" value={char.visualPersonality} onSave={visualPersonality => onUpdate({ visualPersonality })} />}
+            {char.visualWardrobe && <CardTextField label="แนวทางการแต่งกายจากเรื่อง" value={char.visualWardrobe} onSave={visualWardrobe => onUpdate({ visualWardrobe })} />}
             <details className="space-y-2">
               <summary className="cursor-pointer py-1 text-xs font-medium text-blue-700">รายละเอียดการแสดงและเสียงเพิ่มเติม (ไม่บังคับ)</summary>
               <p className="text-xs text-gray-500">ปล่อยว่างได้ · AI วิเคราะห์จากบทเติมเฉพาะช่องว่างและเก็บข้อมูลเดิมไว้</p>
@@ -164,7 +177,7 @@ function CharCard({ char, onApprove, onUpdate, onAddOutfit, onDelete, onMerge, o
                   label={k}
                   value={String(v ?? '')}
                   actions={inferred.includes(k) && <BadgeSource label="" type="inferred" />}
-                  onSave={(val) => onUpdate({ appearance: { ...char.appearance, [k]: val } })}
+                  onSave={(val) => onUpdate({ appearance: { ...char.appearance, [k]: val, inferredFields: inferred.filter(field => field !== k) } })}
                 />
               ))
             }
@@ -607,12 +620,12 @@ export function BibleStep({ projectId, episodeId, statusData, statusLoadFailed, 
           {needsReviewChars.map(c => (
             <div key={c._id} className="flex items-center gap-3 text-sm">
               <span className="font-medium">{c.name}</span>
-              <span className="text-gray-500">อาจซ้ำกับตัวละครที่มีอยู่</span>
+              <span className="text-gray-500">ตรวจข้อมูลตัวละครหรือชุดที่เพิ่มมา หากเป็นคนเดียวกับตัวละครอื่นสามารถรวมรายการได้</span>
               <div className="ml-auto flex items-center gap-2">
                 <button data-action="secondary" type="button" disabled={allChars.length < 2} onClick={() => openMerge(c)}
                   className="rounded px-2 py-1 text-xs">Merge</button>
                 <button data-action="confirm" type="button" onClick={() => approveChar.mutate(c._id)}
-                  className="rounded px-2 py-1 text-xs">เก็บแยก</button>
+                  className="rounded px-2 py-1 text-xs">ตรวจแล้ว</button>
               </div>
             </div>
           ))}

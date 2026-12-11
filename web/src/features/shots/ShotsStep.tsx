@@ -15,13 +15,14 @@ import { dramaSpeechSeconds, isSpokenLine } from '../../../../src/utils/dramaDia
 import { cameraSetupLabel, DRAMA_CAMERA_LABELS } from '../../../../src/utils/dramaCamera'
 import type { Scene, Shot, ShotTimingPlan } from '../../lib/api'
 import { ShotDetailsEditor } from './ShotDetailsEditor'
-import { SceneDetailsEditor } from './SceneDetailsEditor'
+import { SceneDetailsEditor, referenceSheet } from './SceneDetailsEditor'
 import { ShotDirectionSheet } from './ShotDirectionSheet'
 import { ShotTimingSlider } from './ShotTimingSlider'
 import { SceneWardrobePicker } from './SceneWardrobePicker'
 import type { EpisodeImageResources } from '../images/useImageResources'
 import { wardrobeFromReferenceEdits } from '../../../../src/utils/sceneWardrobe'
-import { editedOutfitReferenceIds, sceneReferenceSelection } from './sceneReferenceSelection'
+import { characterImageKey } from '../../../../src/utils/imageReferenceKeys'
+import { editedOutfitReferenceIds, sceneReferenceCatalog, sceneReferenceSelection } from './sceneReferenceSelection'
 
 interface Props {
   episodeId: string
@@ -277,6 +278,7 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
   const [showSource, setShowSource] = useState(false)
   const [sceneEditorId, setSceneEditorId] = useState<string | null>(null)
   const [referenceOverrides, setReferenceOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
+  const [transitionDirty, setTransitionDirty] = useState(false)
   const [timingDrafts, setTimingDrafts] = useState<Record<string, ShotTimingPlan>>({})
   const streamJob = useJobProgress(jobId)
   const detailsMutationKey = ['save-shot-details', episodeId]
@@ -292,11 +294,37 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
     enabled: !!selectedSceneId,
   })
   const runS3 = useMutation({
-    mutationFn: (regenerateAll: boolean) => episodesApi.runStage(episodeId, 'S3', { regenerateAll }),
+    mutationFn: async (regenerateAll: boolean) => {
+      for (const scene of scenes) {
+        if (!scene.dramaBeat) continue
+        const ids = new Set(scene.characterIds.map(character => typeof character === 'string' ? character : character._id))
+        const needsAnalysis = imageResources.catalogChars.some(character => ids.has(character._id) && character.status === 'approved' &&
+          character.outfits?.length && !scene.dramaBeat?.wardrobe?.some(choice => choice.characterId === character._id && choice.outfitKey))
+        if (needsAnalysis) await scenesApi.analyzeWardrobe(scene._id)
+      }
+      return episodesApi.runStage(episodeId, 'S3', { regenerateAll })
+    },
     onSuccess: (id) => { jobIdRef.current = id; setJobId(id) },
   })
   const genScene = useMutation({
-    mutationFn: (sceneId: string) => shotsApi.generateForScene(sceneId),
+    mutationFn: async (sceneId: string) => {
+      const scene = scenes.find(item => item._id === sceneId)
+      if (!scene) throw new Error('ไม่พบคลิป')
+      const keys = sceneReferenceSelection(scene, shots, { ...imageResources, chars: imageResources.catalogChars, locs: imageResources.catalogLocs }, new Map())
+      for (const change of scene.dramaBeat?.outfitChanges ?? []) {
+        const character = imageResources.catalogChars.find(item => item._id === change.characterId)
+        const required = character?.singleImageReference ? [characterImageKey(character._id)] : [change.fromKey, change.toKey]
+        if (required.some(key => !keys.includes(key))) throw new Error('ต้องเชื่อมและอัปเดต Ref ชุดก่อนและหลังเปลี่ยนให้พร้อมก่อนสร้างช็อต')
+      }
+      if (scene.shotReferenceKeys && (keys.length !== scene.shotReferenceKeys.length || scene.shotReferenceKeys.some(key => !keys.includes(key))))
+        throw new Error('Ref ที่บันทึกไว้บางรายการยังไม่พร้อม กรุณาเชื่อมโฟลเดอร์หรือตรวจ Ref อีกครั้ง')
+      const catalog = sceneReferenceCatalog(episodeNumber, scene, shots, imageResources)
+      const choices = keys.map(key => catalog.find(item => item.resourceKey === key))
+      if (choices.some(choice => !choice)) throw new Error('ไม่พบ Ref ที่เลือก กรุณาตรวจและบันทึกใหม่')
+      const references = await referenceSheet(imageResources.projectId, choices.filter(choice => choice !== undefined))
+      if (scene.shotReferenceKeys === undefined) await shotsApi.saveReferences(sceneId, keys, [])
+      return shotsApi.generateForScene(sceneId, keys, references)
+    },
     onSettled: (result, _, sceneId) => refreshScene(sceneId, !!result?.durationAdjustment),
   })
   const durationAdjustment = genScene.variables === selectedSceneId ? genScene.data?.durationAdjustment : undefined
@@ -393,6 +421,10 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
     ? sceneReferenceSelection(selectedScene, shots, { ...imageResources, chars: imageResources.catalogChars, locs: imageResources.catalogLocs }, referenceOverrides)
     : selectedScene?.shotReferenceKeys ?? []
   const editedOutfitIds = editedOutfitReferenceIds(selectedScene?.dramaBeat ? imageResources.catalogChars : [], referenceOverrides)
+  const unresolvedWardrobe = !!selectedScene?.dramaBeat && imageResources.catalogChars.some(character =>
+    character.status === 'approved' && !!character.outfits?.length &&
+    selectedScene.characterIds.some(item => (typeof item === 'string' ? item : item._id) === character._id) &&
+    !selectedScene.dramaBeat?.wardrobe?.some(choice => choice.characterId === character._id && choice.outfitKey))
   const referenceWardrobe = selectedScene?.dramaBeat && editedOutfitIds.size
     ? wardrobeFromReferenceEdits(imageResources.catalogChars, selectedScene.dramaBeat.wardrobe ?? [], checkedReferences, editedOutfitIds)
     : undefined
@@ -469,12 +501,12 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
                 ต้นฉบับ
               </button>
             )}
-            {isDrama && <button type="button" onClick={() => runS3.mutate(false)} disabled={busy}
+            {isDrama && <button type="button" onClick={() => runS3.mutate(false)} disabled={busy || referenceOverrides.size > 0 || transitionDirty}
               className="action-button" data-action="primary">
               <Icon name="plus" className="size-3.5" />
               {batchRunning && !runS3.variables ? 'กำลังสร้างช็อตที่ขาด…' : 'สร้างช็อตที่ยังขาด'}
             </button>}
-            <button type="button" disabled={busy || !scenes.length}
+            <button type="button" disabled={busy || !scenes.length || referenceOverrides.size > 0 || transitionDirty}
               onClick={() => {
                 if (window.confirm('สร้าง Shot ใหม่ทุกคลิปในตอนนี้? ช็อตเดิมจะถูกแทนที่เมื่อคลิปนั้นสร้างสำเร็จ และต้องอนุมัติช็อตอีกครั้ง')) {
                   runS3.mutate(true)
@@ -487,7 +519,7 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
             {selectedSceneId && (
               <button
                 type="button" onClick={() => genScene.mutate(selectedSceneId)}
-                disabled={busy}
+                disabled={busy || referenceOverrides.size > 0 || transitionDirty || imageResources.isLoading || unresolvedWardrobe}
                 className="action-button" data-action="primary"
               >
                 {genScene.isPending
@@ -506,6 +538,10 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
           </p>
         )}
         {runS3.isError && <p role="alert" className="text-sm text-red-700">เริ่มงานไม่สำเร็จ กรุณาลองอีกครั้ง</p>}
+        {referenceOverrides.size > 0 && <p role="status" className="text-sm text-amber-700">บันทึก Ref ที่เลือกก่อนสร้างช็อต</p>}
+        {transitionDirty && <p role="status" className="text-sm text-amber-700">บันทึกการเปลี่ยนชุดก่อนสร้างช็อต</p>}
+        {unresolvedWardrobe && <p role="status" className="text-sm text-amber-700">รอวิเคราะห์ชุดอัตโนมัติ หรือเลือกและบันทึกชุดด้วยตัวเองก่อนสร้างช็อต</p>}
+        <p className="text-xs text-gray-500">หากต้องการให้ AI ดูภาพ Ref ที่เลือก ใช้ปุ่ม “สร้าง Shots คลิปนี้” หลังบันทึก Ref</p>
 
         {genScene.isPending && <AiLoadingBanner job={null} pending label="AI กำลังสร้างช็อตของคลิปนี้" />}
         {durationAdjustment && (
@@ -540,17 +576,19 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
         {timingMismatch && <p role="alert" className="text-sm text-red-700">
           เวลาช็อตรวมต้องตรงกับ {selectedScene.estDurationSec} วินาทีจากขั้น Clips ก่อนอนุมัติ
         </p>}
+        {selectedScene?.scriptNeedsShots && <p role="status" className="text-sm text-amber-700">บทซีนเปลี่ยนแล้ว ช็อตที่แสดงเป็นแผนเดิม กรุณาสร้าง Shots คลิปนี้ใหม่ก่อนอนุมัติ</p>}
+        {selectedScene?.outfitsNeedShots && <p role="status" className="text-sm text-amber-700">การเปลี่ยนชุดเปลี่ยนแล้ว กรุณาสร้าง Shots คลิปนี้ใหม่ก่อนอนุมัติ</p>}
 
-        {shots.length > 0 && (
+        {selectedScene && (
           <div className="flex flex-wrap items-center gap-3">
-            <button data-action="confirm" onClick={() => selectedSceneId && approveAll.mutate(selectedSceneId)}
-              disabled={busy || !!timingDraft || timingMismatch || !selectedSceneId || (!!selectedScene?.shotsApproved && !needsPromptRefresh)}
+            {shots.length > 0 && <button data-action="confirm" onClick={() => selectedSceneId && approveAll.mutate(selectedSceneId)}
+              disabled={busy || !!timingDraft || timingMismatch || !selectedSceneId || !!selectedScene?.scriptNeedsShots || !!selectedScene?.outfitsNeedShots || (!!selectedScene?.shotsApproved && !needsPromptRefresh)}
               className="inline-flex min-h-9 items-center gap-1.5 px-3 py-1.5 text-sm font-semibold disabled:opacity-50">
               <Icon name="check" className="size-4" />
               {approveAll.isPending && approveAll.variables === selectedSceneId ? 'กำลังบันทึก…'
                 : selectedScene?.shotsApproved ? (needsPromptRefresh ? 'อัปเดต Video Prompt อีกครั้ง' : 'อนุมัติซีนแล้ว')
                   : 'อนุมัติ All ของซีน'}
-            </button>
+            </button>}
             <button data-action="secondary" type="button" disabled={busy} aria-expanded={sceneEditorOpen}
               onClick={() => {
                 if (sceneEditorOpen) setReferenceOverrides(new Map())
@@ -558,7 +596,7 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
               }}
               className="inline-flex min-h-9 items-center gap-1.5 px-3 py-1.5 text-sm font-medium disabled:opacity-40">
               <Icon name="pencil" className="size-3.5" />
-              {sceneEditorOpen ? 'ปิดแก้ไขทั้งซีน' : 'แก้ไขทั้งซีน / เลือก Ref'}
+              {sceneEditorOpen ? 'ปิดแก้ไขซีน' : 'แก้ไขซีน / เลือก Ref'}
             </button>
           </div>
         )}
@@ -567,6 +605,7 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
           <SceneWardrobePicker key={`wardrobe-${selectedScene._id}`} scene={selectedScene} shots={shots} resources={imageResources}
             loadingShots={loadingShots} referenceKeys={checkedReferences} referenceWardrobe={referenceWardrobe}
             mutationKey={detailsMutationKey} disabled={busy || loadingShots || referenceOverrides.size > 0}
+            onTransitionDirty={setTransitionDirty}
             onSaved={() => refreshScene(selectedSceneId)} />
         )}
         {selectedScene?.dramaBeat && shots.length > 0 && (
@@ -598,7 +637,7 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
           </div>
         )}
 
-        {selectedScene && shots.length > 0 && (
+        {selectedScene && (
           <SceneDetailsEditor key={`scene-details-${selectedScene._id}`} scene={selectedScene} shots={shots} episodeNumber={episodeNumber}
             resources={imageResources} mutationKey={detailsMutationKey}
             checked={checkedReferences} overrides={referenceOverrides} onReferencesChanged={setReferenceOverrides} editedOutfitIds={editedOutfitIds}
@@ -626,6 +665,12 @@ export function ShotsStep({ episodeId, episodeNumber, selectedSceneId, onSelectS
             <button data-action="secondary" type="button" aria-label="ปิดต้นฉบับ" onClick={() => setShowSource(false)}
               className="grid size-8 place-items-center"><Icon name="close" /></button>
           </div>
+          {selectedScene.scriptOverride && <div className="space-y-1 border-b border-divider/60 p-3 text-sm">
+            <h4 className="font-semibold">บทที่ใช้ในคลิป</h4>
+            <p className="whitespace-pre-wrap">{selectedScene.scriptOverride.action}</p>
+            {selectedScene.scriptOverride.dialogue.map((line, index) => <p key={index}><strong>{line.speakerName}</strong> {line.lineTh}</p>)}
+            <p className="text-xs text-gray-500">ต้นฉบับเดิมแสดงด้านล่าง</p>
+          </div>}
           {selectedScene.dramaBeat?.manualInsert ? (
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-y-contain p-3 text-sm">
               <p className="whitespace-pre-wrap">{selectedScene.summary}</p>

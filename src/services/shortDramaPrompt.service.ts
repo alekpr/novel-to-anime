@@ -48,7 +48,7 @@ function outgoingCut(cut?: string) {
 const VisualDirection = z.object({
   overview: DirectionText,
   references: z.array(z.object({ subject: z.number().int(), description: DirectionText, characterName: z.string().trim().nullish(),
-    wardrobe: DirectionText.nullish() })),
+    wardrobe: z.preprocess(value => typeof value === "string" && !value.trim() ? undefined : value, DirectionText.nullish()) })),
   blocking: OptionalDirection,
   openingBlocking: z.string().trim().refine(usesLatinVideoDirection, directionLanguage).default(""),
   soundAndEditing: OptionalDirection,
@@ -154,6 +154,7 @@ export type DramaScene = {
     actionOnlyBeats?: DramaActionBeat[];
     supportingLocationIds?: Types.ObjectId[];
     wardrobe?: SceneWardrobe[];
+    outfitChanges?: { characterId: Types.ObjectId; fromKey: string; toKey: string }[];
   };
 };
 export type CharacterReference = {
@@ -242,6 +243,7 @@ export async function runShortDramaPrompt(scene: DramaScene) {
   const sceneStartSec = earlierScenes.reduce((sum, earlier) => sum + (earlier.estDurationSec ?? 0), 0);
   const charactersById = new Map(characters.map(c => [c._id.toString(), c]));
   const wardrobe = new Map((beat.wardrobe ?? []).map(choice => [String(choice.characterId), choice]));
+  const outfitChanges = beat.outfitChanges ?? [];
   const remoteLocations = [...new Set(shots.flatMap(shot => shot.locationId && String(shot.locationId) !== String(scene.locationId) ? [String(shot.locationId)] : []))];
   const selectedLocations = extraIds("location");
   const locationIds = [...new Set([...(selected ? selectedLocations : [scene.locationId, ...(beat.supportingLocationIds ?? [])].filter(Boolean).map(String)), ...remoteLocations])];
@@ -312,8 +314,9 @@ export async function runShortDramaPrompt(scene: DramaScene) {
     const id = String(choice.characterId);
     return referencedCast.has(id) && (!charactersById.get(id)?.singleImageReference || selectedPictureCast.has(id));
   }));
+  const transitionTargets = new Set(outfitChanges.map(change => change.toKey));
   const effectiveSlots = selected && applyWardrobePictureKeys(
-    useLatestAutomaticPictures(selected.map(slot => slot.resourceKey!), characters, beat.wardrobe ?? []), lockedPictures).map(key => {
+    useLatestAutomaticPictures(selected.filter(slot => !transitionTargets.has(slot.resourceKey!)).map(slot => slot.resourceKey!), characters, beat.wardrobe ?? []), lockedPictures).map(key => {
     const existing = selected.find(slot => slot.resourceKey === key);
     if (existing) return existing;
     const [, id] = JSON.parse(key) as [string, string];
@@ -337,6 +340,21 @@ export async function runShortDramaPrompt(scene: DramaScene) {
         return reference?.role === "prop" ? [reference] : [];
       }),
     ];
+  const transitionReferences = outfitChanges.map(change => {
+    const id = String(change.characterId);
+    const character = charactersById.get(id);
+    if (!character) throw new Error("ไม่พบตัวละครที่เปลี่ยนชุดในซีน");
+    const keys = outfitImageKeys({ ...character, _id: id });
+    const target = character.outfits?.[keys.indexOf(change.toKey)];
+    if (!target || !keys.includes(change.fromKey) || change.fromKey === change.toKey) throw new Error(`ตรวจชุดก่อนและหลังเปลี่ยนของ ${character.name}`);
+    if (selected && !character.singleImageReference && (!selected.some(slot => slot.resourceKey === change.fromKey) || !selected.some(slot => slot.resourceKey === change.toKey)))
+      throw new Error(`ต้องเลือก Ref ทั้งสองชุดของ ${character.name} ก่อนสร้าง Prompt`);
+    const reference: Reference = { entityId: `outfit-change-${id}`, role: "extra", name: `${character.name} · ${target.name} (ชุดหลังเปลี่ยน)`,
+      ...(character.singleImageReference ? { picture: false as const } : { resourceKey: change.toKey }),
+      description: `Wardrobe reference only, same person as ${character.name}; not another character. ${target.outfitPrompt || target.description || target.name}` };
+    references.push(reference);
+    return { characterId: id, targetSubject: references.length };
+  });
   const subjectForProp = new Map<string, number>();
   const subjectForLocation = new Map<string, number>();
   references.forEach(({ role, entityId }, i) => {
@@ -410,6 +428,8 @@ export async function runShortDramaPrompt(scene: DramaScene) {
       actionsWithDialogue: beat.actionOnlyBeats?.flatMap(({ action, overlapWithDialogueSec }) =>
         overlapWithDialogueSec ? [{ action, overlapWithDialogueSec }] : []),
       previousEndBlocking,
+      outfitChanges: transitionReferences.map(change => ({ subject: subjectForCharacter.get(change.characterId), targetWardrobeSubject: change.targetSubject,
+        instruction: "Same person; begin in the selected initial outfit and change to the target outfit at the story's transition. Carry any partial transformation across cuts." })),
       ...(continuing && previous?.crossEpisode && { previousEpisodeClosingClip: previous.sceneCode }),
       references: references.map(({ name, role, description, characterName, sourceCharacterName, picture, identityOnly, selectedWardrobe }, i) =>
         ({ subject: i + 1, name, role, description, characterName, sourceCharacterName, identityOnly, selectedWardrobe, ...(picture === false && { picture: false }) })),
@@ -507,6 +527,16 @@ export async function runShortDramaPrompt(scene: DramaScene) {
       references: result.references.sort((a, b) => a.subject - b.subject),
       shots: result.shots.sort((a, b) => a.order - b.order),
     })),
+    repair: (candidate, issues) => {
+      if (!previousEndBlocking || !candidate || typeof candidate !== 'object' || Array.isArray(candidate) ||
+          !issues.length || issues.some(issue => issue.path.length !== 1 || issue.path[0] !== 'openingBlocking')) return undefined;
+      return {
+        system: 'Translate the provided previousEndBlocking into concise English as openingBlocking. Preserve physical positions, posture, eyelines, held objects and ongoing motion. Use the supplied Subject IDs when known; do not add actions or screen-left/right placement. Return JSON {"openingBlocking":"..."} only.',
+        user: JSON.stringify({ previousEndBlocking, characters: references.map((ref, index) => ({ subject: index + 1, name: ref.name, sourceCharacterName: ref.sourceCharacterName })) }),
+        maxTokens: 1200,
+        merge: response => ({ ...candidate, openingBlocking: response && typeof response === 'object' && !Array.isArray(response) ? (response as { openingBlocking?: unknown }).openingBlocking : undefined }),
+      };
+    },
     temperature: 0.2,
   });
 
@@ -516,6 +546,11 @@ export async function runShortDramaPrompt(scene: DramaScene) {
     blocking: data.blocking,
     openingBlocking: continuing ? data.openingBlocking : undefined,
     soundAndEditing: data.soundAndEditing,
+    outfitChanges: transitionReferences.map(change => {
+      const subject = subjectForCharacter.get(change.characterId);
+      if (!subject) throw new Error("ไม่พบตัวละครสำหรับการเปลี่ยนชุดในช็อต");
+      return { subject, targetSubject: change.targetSubject, targetDescription: data.references[change.targetSubject - 1].description };
+    }),
     references: references.map((reference, i) => ({ ...reference,
       description: reference.identityOnly ? "Use the picture for facial identity only. " + data.references[i].description : data.references[i].description,
       wardrobe: reference.selectedWardrobe && (usesLatinVideoDirection(reference.selectedWardrobe) ? reference.selectedWardrobe : data.references[i].wardrobe ?? undefined),

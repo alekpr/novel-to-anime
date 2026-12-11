@@ -66,6 +66,11 @@ export async function planSceneBreakdown(
     .lean<Array<{ _id: Types.ObjectId; name: string; aliases?: string[]; role: string }>>();
   const locations = await Location.find({ projectId, status: "approved" }).lean();
   const project = await Project.findById(projectId).lean();
+  const previousEpisode = episode.number > 1 ? await Episode.findOne({ projectId, number: episode.number - 1 })
+    .select("number title summary paragraphs").lean() : undefined;
+  const previousScene = previousEpisode ? await Scene.findOne({ projectId, episodeId: previousEpisode._id })
+    .sort({ order: -1 }).select("sceneCode summary locationId timeOfDay dramaBeat")
+    .lean<{ summary?: string; locationId?: Types.ObjectId; timeOfDay?: string; dramaBeat?: { exit?: string } }>() : undefined;
   const configuredDuration = episode.targetDurationSec ?? project?.targetEpDurationSec ?? DRAMA_EP_SECONDS;
   const shortDrama = (project?.videoModel?.name ?? project?.styleGuide?.targetVideoModel ?? "minimax-h3") === "minimax-h3";
   const targetEpDurationSec = shortDrama ? Math.round(configuredDuration) : configuredDuration;
@@ -86,9 +91,7 @@ export async function planSceneBreakdown(
     return `- ${label} (${c.role})`;
   }).join("\n");
 
-  const locList = useGemini
-    ? locations.map((l, i) => `- LOC_${i + 1}`).join("\n")
-    : locations.map((l) => `- ${l.name}`).join("\n");
+  const locList = locations.map((l, i) => `- ${useGemini ? `LOC_${i + 1}` : l.name}: ${l.name}; ${l.description || l.locationBlock || ""}`).join("\n");
 
   let novelText = episode.paragraphs.map((p) => `[${p.idx}] ${p.text}`).join("\n\n");
   if (useGemini) {
@@ -118,6 +121,13 @@ ${charList || "(none)"}
 
 ## Locations in Bible (${charNote})
 ${locList || "(none)"}
+
+## Previous episode ending (continuity context, not part of this episode)
+${previousEpisode ? JSON.stringify({ number: previousEpisode.number, title: previousEpisode.title, summary: previousEpisode.summary,
+    ending: previousEpisode.paragraphs?.slice(-8).map(p => p.text).join("\n").slice(-7000),
+    lastClip: previousScene && { summary: previousScene.summary, location: locations.find(l => String(l._id) === String(previousScene.locationId))?.name,
+      timeOfDay: previousScene.timeOfDay, exit: previousScene.dramaBeat?.exit } }) : "(none)"}
+Compare this ending with the current episode opening. If the script continues in the same physical location, select that existing Bible location, even across episodes. If the script indicates a change or is ambiguous, follow the script and do not invent continuity. This context is not source text to include in the current episode.
 
 ## Novel text EP ${episode.number}
 ${novelText}

@@ -93,6 +93,8 @@ export interface Character {
   aliases: string[]
   role: 'main' | 'support' | 'extra' | 'monster'
   personality?: string
+  visualPersonality?: string
+  visualWardrobe?: string
   performanceStyle?: string
   status: 'draft' | 'approved'
   needsReview?: boolean
@@ -169,6 +171,9 @@ export interface Scene {
   shotCount?: number
   shotsApproved?: boolean
   shotReferenceKeys?: string[]
+  scriptNeedsShots?: boolean
+  outfitsNeedShots?: boolean
+  scriptOverride?: { action: string; dialogue: { speakerName: string; lineTh: string; audioSource?: 'phone' | 'offscreen' }[]; continuity?: string }
   dramaBeat?: {
     adaptedTiming?: boolean
     adaptationNote?: string
@@ -179,7 +184,8 @@ export interface Scene {
     addedDialogue?: { paragraph: number; position: 'before' | 'after'; speakerName: string; lineTh: string; audioSource?: OffscreenAudioSource }[]
     openingAngle?: DramaCameraAngle; closingAngle?: DramaCameraAngle; clipDurationsSec?: number[]
     supportingLocationIds?: string[]
-    wardrobe?: { characterId: string; outfit: string; outfitKey?: string }[]
+    wardrobe?: { characterId: string; outfit: string; outfitKey?: string; source?: 'auto' | 'manual'; reason?: string }[]
+    outfitChanges?: { characterId: string; fromKey: string; toKey: string }[]
   }
   clips?: Clip[]
   status: 'draft' | 'approved'
@@ -287,6 +293,7 @@ export const charactersApi = {
     ).then(r => r.data),
   update: (id: string, data: Partial<Character>) => api.patch<Character>(`/characters/${id}`, data).then(r => r.data),
   analyzePerformance: (id: string) => postAi<{ updated: string[]; character: Character }>('AI กำลังวิเคราะห์บุคลิกและการแสดง', `/characters/${id}/analyze-performance`).then(r => r.data),
+  analyzeVisualPersonality: (id: string, episodeNumber?: number) => postAi<Character>('AI กำลังออกแบบตัวละครจากบุคลิก', `/characters/${id}/analyze-visual-personality`, { episodeNumber }, undefined, 'images').then(r => r.data),
   approve: (id: string) => api.post<Character>(`/characters/${id}/approve`).then(r => r.data),
   delete: (id: string) => api.delete(`/characters/${id}`).then(r => r.data),
   generateOutfitPrompts: (id: string) => postAi<{ updated: number; character: Character }>('AI กำลังเขียนพรอมป์ชุด', `/characters/${id}/generate-outfit-prompts`, undefined, undefined, 'images').then(r => r.data),
@@ -346,12 +353,23 @@ export type SceneInsertInput = {
 
 export const scenesApi = {
   list: (episodeId: string) => api.get<Scene[]>(`/episodes/${episodeId}/scenes`).then(r => r.data),
+  analyzeWardrobe: (sceneId: string) => api.post(`/scenes/${sceneId}/analyze-wardrobe`).then(r => r.data),
+  saveOutfitChanges: (sceneId: string, changes: { characterId: string; fromKey: string; toKey: string }[]) =>
+    api.patch(`/scenes/${sceneId}/outfit-changes`, { changes }).then(r => r.data),
+  suggestScript: (sceneId: string, comment: string) => postAi<ScriptProposal>('AI กำลังวิเคราะห์และเสนอบทใหม่', `/scenes/${sceneId}/suggest-script`, { comment }).then(r => r.data),
+  applyScript: (sceneId: string, proposalId: string) => api.post(`/scenes/${sceneId}/apply-script`, { proposalId }).then(r => r.data),
   saveWardrobe: (sceneId: string, wardrobe: { characterId: string; outfitKey: string | null }[]) =>
     api.patch(`/scenes/${sceneId}/wardrobe`, { wardrobe }).then(r => r.data),
   insert: (episodeId: string, input: SceneInsertInput) =>
     api.post<{ id: string; sceneCode: string }>(`/episodes/${episodeId}/scenes/insert`, input).then(r => r.data),
   remove: (episodeId: string, sceneId: string) => api.delete<void>(`/episodes/${episodeId}/scenes/${sceneId}`).then(() => undefined),
   update: (id: string, data: Partial<Scene>) => api.patch<Scene>(`/scenes/${id}`, data).then(r => r.data),
+}
+
+export type ScriptProposal = {
+  proposalId: string; durationSec?: number; fits: boolean
+  original: { action: string; dialogue: { speakerName: string; lineTh: string }[] }
+  proposal: { action: string; dialogue: { speakerName: string; lineTh: string }[]; continuity: string; speechSeconds: number; actionSeconds: number; minimumSeconds: number }
 }
 
 // Shots
@@ -386,13 +404,13 @@ export const shotsApi = {
   generateDialogue: (id: string) => postAi<Shot>('AI กำลังเขียนบทพูด', `/shots/${id}/generate-dialogue`).then(r => r.data),
   directDialogue: (id: string) => postAi<Shot>('AI กำลังปรับการแสดง', `/shots/${id}/generate-dialogue`, { performanceOnly: true }).then(r => r.data),
   approveScene: (sceneId: string, refreshPrompt = false) => (refreshPrompt ? postAi<ShotApproval>('AI กำลังอัปเดต Video Prompt', `/scenes/${sceneId}/approve-shots`) : api.post<ShotApproval>(`/scenes/${sceneId}/approve-shots`)).then(r => r.data),
-  generateForScene: (sceneId: string) => postAi<{
+  generateForScene: (sceneId: string, referenceKeys?: string[], references?: { labels: string[]; jpeg: string }) => postAi<{
     shotCount: number
     tokensIn: number
     tokensOut: number
     durationAdjustment?: { fromSec: number; toSec: number }
   }>(
-    'AI กำลังสร้าง Shots ของซีนนี้', `/scenes/${sceneId}/generate-shots`
+    'AI กำลังสร้าง Shots ของซีนนี้', `/scenes/${sceneId}/generate-shots`, { referenceKeys, references }
   ).then(r => r.data),
 }
 

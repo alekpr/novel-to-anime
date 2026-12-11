@@ -5,14 +5,15 @@ import { MAX_REFERENCE_IMAGES } from '../../../../src/utils/videoClipInputs'
 import { DRAMA_MAX_CLIP_SECONDS, DRAMA_MIN_CLIP_SECONDS, isDramaClipDuration, shotTimeline } from '../../../../src/utils/shortDrama'
 import { wardrobeReferenceCharacterId } from '../../../../src/utils/sceneWardrobe'
 import { outfitImageKeys } from '../../../../src/utils/imageReferenceKeys'
-import { shotsApi, type Scene, type Shot } from '../../lib/api'
+import { scenesApi, shotsApi, type Scene, type Shot } from '../../lib/api'
+import { isAxiosError } from 'axios'
 import { inspectImageWorkspace } from '../images/imageResourceStore'
 import type { EpisodeImageResources } from '../images/useImageResources'
 import { readySceneReference, sceneReferenceCatalog, toggleSceneReference } from './sceneReferenceSelection'
 import { ShotDirectionSheet } from './ShotDirectionSheet'
 import { SceneReferenceThumbnail } from './SceneReferenceThumbnail'
 
-async function referenceSheet(projectId: string, choices: { resourceKey: string; name: string }[]) {
+export async function referenceSheet(projectId: string, choices: { resourceKey: string; name: string }[]) {
   if (!choices.length) return
   const { references } = await inspectImageWorkspace(projectId, choices.map(choice => choice.resourceKey))
   const canvas = document.createElement('canvas')
@@ -57,6 +58,55 @@ const referenceGroups = [
 ] as const
 
 const episodeLabel = (number: number) => `EP${String(number).padStart(2, '0')}`
+
+function ScriptRevisionEditor({ scene, mutationKey, disabled, onUpdated }: {
+  scene: Scene; mutationKey: string[]; disabled: boolean; onUpdated: () => Promise<unknown>
+}) {
+  const [comment, setComment] = useState('')
+  const suggest = useMutation({ mutationKey, mutationFn: () => scenesApi.suggestScript(scene._id, comment.trim()) })
+  const apply = useMutation({ mutationKey, mutationFn: (proposalId: string) => scenesApi.applyScript(scene._id, proposalId),
+    onSuccess: async () => { await onUpdated(); suggest.reset(); setComment('') } })
+  const busy = disabled || suggest.isPending || apply.isPending
+  const proposal = suggest.data
+  const errorMessage = (error: unknown) => isAxiosError<{ error?: string }>(error) ? error.response?.data?.error || error.message : 'เกิดข้อผิดพลาด กรุณาลองอีกครั้ง'
+  return <details className="rounded-xl bg-gray-50 p-4">
+    <summary className="cursor-pointer text-sm font-semibold text-ink">แก้บททั้งซีนด้วยคอมเมนต์</summary>
+    <div className="mt-3 space-y-3">
+      <p className="text-xs text-gray-500">บอกแนวทางที่ต้องการ AI จะเสนอเหตุการณ์และบทพูด พร้อมตรวจรอยต่อและเวลาให้ก่อนบันทึก</p>
+      <label className="grid gap-2 text-sm">คอมเมนต์แก้บท
+        <textarea rows={3} maxLength={2400} value={comment} disabled={busy} onChange={event => { setComment(event.target.value); suggest.reset() }}
+          placeholder="เช่น ให้ต้นอาสานอนพื้น แล้วดาวเสนอให้นอนคนละฝั่ง" className="w-full rounded-xl border bg-white px-3 py-2" />
+      </label>
+      <button type="button" data-action="primary" disabled={busy || !comment.trim()} onClick={() => { apply.reset(); suggest.mutate() }} className="action-button">
+        {suggest.isPending ? 'กำลังวิเคราะห์บท…' : 'ให้ AI เสนอแก้บท'}
+      </button>
+      {suggest.isError && <p role="alert" className="text-sm text-red-700">{errorMessage(suggest.error)}</p>}
+      {proposal && <section aria-label="เปรียบเทียบบทเดิมและบทใหม่" className="space-y-3 border-t border-divider pt-3">
+        <div className="grid gap-3 lg:grid-cols-2">
+          {([['บทเดิม', proposal.original], ['บทที่ AI เสนอ', proposal.proposal]] as const).map(([title, script]) =>
+            <div key={title} className="rounded-xl bg-white p-3 text-sm">
+              <h4 className="mb-2 font-semibold">{title}</h4>
+              <p className="whitespace-pre-wrap">{script.action || 'ไม่มีคำอธิบายเหตุการณ์'}</p>
+              <div className="mt-2 space-y-1">{script.dialogue.map((line, index) => <p key={index}><strong>{line.speakerName}</strong> {line.lineTh}</p>)}</div>
+            </div>)}
+        </div>
+        <p className="text-sm"><strong>ความต่อเนื่อง:</strong> {proposal.proposal.continuity}</p>
+        <p role="status" className={`text-sm ${proposal.fits ? 'text-green-700' : 'text-amber-700'}`}>
+          เวลาประมาณอย่างน้อย {proposal.proposal.minimumSeconds} วินาที (พูด {proposal.proposal.speechSeconds} + การกระทำ {proposal.proposal.actionSeconds}) · คลิปมี {proposal.durationSec ?? '—'} วินาที
+          {!proposal.fits && ' · เกินเวลาคลิป กรุณาให้ AI ย่อบทหรือปรับเวลาคลิปก่อน'}
+        </p>
+        <p className="text-xs text-gray-500">ยืนยันแล้วต้องสร้างช็อตใหม่และตรวจ Prompt อีกครั้ง ต้นฉบับยังเก็บไว้</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" data-action="confirm" className="action-button" disabled={busy || !proposal.fits}
+            onClick={() => apply.mutate(proposal.proposalId)}>{apply.isPending ? 'กำลังบันทึก…' : 'ยืนยันใช้บทใหม่นี้'}</button>
+          <button type="button" data-action="secondary" className="action-button" disabled={busy} onClick={() => suggest.reset()}>ยกเลิกข้อเสนอ</button>
+        </div>
+        {apply.isError && <p role="alert" className="text-sm text-red-700">{errorMessage(apply.error)}</p>}
+      </section>}
+      {apply.isSuccess && <p role="status" className="text-sm text-green-700">บันทึกบทใหม่แล้ว กรุณาสร้างช็อตใหม่</p>}
+    </div>
+  </details>
+}
 
 export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mutationKey, disabled, open, checked,
   overrides, editedOutfitIds, onReferencesChanged, onClose, onUpdated }: {
@@ -111,13 +161,14 @@ export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mut
     <>
       {open && (
         <section aria-label="แก้ไขทั้งซีน" className="space-y-5 rounded-2xl bg-white p-4 sm:p-5">
-          <label className="grid gap-2.5">
+          <ScriptRevisionEditor scene={scene} mutationKey={mutationKey} disabled={disabled} onUpdated={onUpdated} />
+          {shots.length > 0 && <label className="grid gap-2.5">
             <span className="text-sm font-medium">อยากให้ทั้งซีนออกมาอย่างไร</span>
             <textarea className="block w-full rounded-xl border border-divider bg-gray-50 px-3 py-2 text-sm text-ink" rows={3} maxLength={2400}
               value={feedback} disabled={busy} onChange={event => setFeedback(event.target.value)}
               placeholder={'เช่น Shot1 เปิดที่หน้าประตู\nShot2 ตัดใกล้ที่มือ\nShot3 ให้ตัวละครพูดว่า “ไปกันเถอะ”'} autoFocus />
-          </label>
-          {!!scene.dramaBeat && (
+          </label>}
+          {shots.length > 0 && !!scene.dramaBeat && (
             <label className="flex flex-wrap items-center gap-2 text-sm">
               <span>เวลารวมที่ต้องการ (วินาที)</span>
               <input type="number" value={durationDraft} onChange={event => setDurationDraft(event.target.value)}
@@ -154,6 +205,7 @@ export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mut
                       const ready = readySceneReference(ref)
                       const selected = checked.includes(choice.resourceKey)
                       const characterId = wardrobeReferenceCharacterId(choice.resourceKey)
+                      const transition = scene.dramaBeat?.outfitChanges?.find(item => item.characterId === characterId)
                       const character = resources.catalogChars.find(item => item._id === characterId)
                       const outfitKeys = scene.dramaBeat && character && !character.singleImageReference ? outfitImageKeys(character) : []
                       const sharedWardrobe = character?.singleImageReference && lockedWardrobe.has(character._id)
@@ -162,7 +214,7 @@ export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mut
                         <div key={choice.resourceKey} className={`flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-sm ${selected ? 'bg-blue-50' : ''}`}>
                           <label className="contents">
                             <input type="checkbox" className="size-3.5 shrink-0" checked={selected}
-                              disabled={!selected && (!ready || (checked.length >= MAX_REFERENCE_IMAGES && !replacingOutfit))}
+                              disabled={!!transition || (!selected && (!ready || (checked.length >= MAX_REFERENCE_IMAGES && !replacingOutfit)))}
                               onChange={event => {
                                 const next = event.target.checked
                                 onReferencesChanged(toggleSceneReference(overrides, outfitKeys, choice.resourceKey, next))
@@ -192,13 +244,13 @@ export function SceneDetailsEditor({ scene, shots, episodeNumber, resources, mut
               className="px-3 py-1.5 text-sm font-medium disabled:opacity-40">
               {saveReferences.isPending ? 'กำลังบันทึก Ref…' : 'บันทึก Ref ของคลิป'}
             </button>
-            <button type="button" disabled={busy || resources.isLoading || !feedback.trim() || !validDuration} onClick={() => {
+            {shots.length > 0 && <button type="button" disabled={busy || resources.isLoading || !feedback.trim() || !validDuration} onClick={() => {
               save.reset()
               suggest.mutate({ keys: checked, text: feedback.trim(), durationSec })
             }}
               className="action-button" data-action="primary">
               {suggest.isPending ? 'AI กำลังพิจารณาทั้งซีน…' : 'ให้ AI เสนอรายละเอียดทั้งซีน'}
-            </button>
+            </button>}
           </div>
           {saveReferences.isError && <p role="alert" className="text-sm text-red-700">{saveReferences.error.message}</p>}
           {saveReferences.isSuccess && overrides.size === 0 && <p role="status" className="text-sm text-green-700">

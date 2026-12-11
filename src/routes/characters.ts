@@ -168,6 +168,75 @@ export async function characterRoutes(app: FastifyInstance) {
     return { updated, character: await Character.findById(id) };
   });
 
+  app.post("/characters/:id/analyze-visual-personality", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!isObjectIdOrHexString(id)) return reply.code(404).send({ error: "ไม่พบตัวละคร" });
+    const character = await Character.findOne({ _id: id, status: { $ne: "merged" } }).lean<CharacterAppearance & {
+      performanceStyle?: string; appearance?: NonNullable<CharacterAppearance["appearance"]> & { inferredFields?: string[] };
+    }>();
+    if (!character) return reply.code(404).send({ error: "ไม่พบตัวละคร" });
+    if (!character.personality?.trim()) return reply.code(400).send({ error: "กรุณาใส่นิสัยและแรงจูงใจก่อน" });
+    const input = z.object({ episodeNumber: z.number().int().positive().optional() }).safeParse(req.body ?? {});
+    if (!input.success) return reply.code(400).send({ error: "เลขตอนไม่ถูกต้อง" });
+    try {
+      return await withProjectActivity(String(character.projectId), async () => {
+        const [project, episode] = await Promise.all([
+          Project.findById(character.projectId).select("title genre language styleGuide.artStyle factions +storySource.text").lean(),
+          Episode.findOne({ projectId: character.projectId, ...(input.data.episodeNumber && { number: input.data.episodeNumber }) })
+            .sort({ number: 1 }).select("number title summary paragraphs.text").lean(),
+        ]);
+        const names = [character.name, ...(character.aliases ?? [])].filter(Boolean);
+        const paragraphs = episode?.paragraphs ?? [];
+        const relevant = new Set<number>();
+        paragraphs.forEach((paragraph, index) => {
+          if (names.some(name => paragraph.text?.includes(name))) {
+            for (let i = Math.max(0, index - 1); i <= Math.min(paragraphs.length - 1, index + 1); i++) relevant.add(i);
+          }
+        });
+        const storyExcerpts = [...relevant].sort((a, b) => a - b).map(i => paragraphs[i].text).filter(Boolean).join("\n").slice(0, 12000);
+        const fields = ["hair", "skin", "eyes", "build"] as const;
+        const inferred = character.appearance?.inferredFields ?? [];
+        const locked = Object.fromEntries(fields.filter(field => character.appearance?.[field]?.trim() && !inferred.includes(field))
+          .map(field => [field, character.appearance?.[field]]));
+        const schema = z.object({
+          appearance: z.object({ hair: z.string(), skin: z.string(), eyes: z.string(), build: z.string() }),
+          appearanceBlock: z.string().trim().min(1), visualPersonality: z.string().trim().min(1), visualWardrobe: z.string().trim().min(1),
+        });
+        const { data } = await callStructured({
+          system: "Design a live-action character reference from personality and the supplied story. Return JSON only. Ground the character and clothing in the story's era, location, culture, genre, role, scenes and established costume; use plausible context-appropriate clothing when evidence is limited. Do not invent story facts or assume a historical style based on genre alone. Keep established identity, age, appearance, distinctive traits and existing outfits; locked appearance fields are facts and must never be changed. Personality suggests subtle expression and presence, not physical stereotypes. Provide concise Thai appearance descriptions for hair, skin, eyes and build, a concise English appearanceBlock matching locked and suggested appearance with no clothing, visualPersonality in English describing subtle expression and presence, and visualWardrobe in English as a concise clothing suggestion consistent with the story and existing outfits. Do not describe a grid, pose or camera.",
+          user: JSON.stringify({ story: { title: project?.title, genre: project?.genre, artStyle: project?.styleGuide?.artStyle,
+              source: project?.storySource?.text?.slice(0, 6000), factions: project?.factions,
+              episode: episode && { number: episode.number, title: episode.title, summary: episode.summary, excerpts: storyExcerpts } },
+            name: character.name, role: character.role, age: character.age, personality: character.personality,
+            performanceStyle: character.performanceStyle, lockedAppearance: locked, currentAppearance: character.appearance,
+            existingAppearanceBlock: character.appearanceBlock, outfits: character.outfits?.map(outfit => ({ name: outfit.name, description: outfit.description })) }),
+          schema, temperature: 0.3,
+        });
+        const set: Record<string, unknown> = { visualPersonality: data.visualPersonality, visualWardrobe: data.visualWardrobe };
+        const newInferred = new Set(inferred);
+        let appearanceChanged = false;
+        for (const field of fields) {
+          if (locked[field] || !data.appearance[field].trim()) continue;
+          set[`appearance.${field}`] = data.appearance[field].trim();
+          newInferred.add(field);
+          appearanceChanged = true;
+        }
+        if (appearanceChanged || !character.appearanceBlock?.trim()) set.appearanceBlock = data.appearanceBlock;
+        set["appearance.inferredFields"] = [...newInferred];
+        checkAiCancellation();
+        const updated = await Character.findOneAndUpdate(
+          { _id: id, status: { $ne: "merged" }, updatedAt: character.updatedAt },
+          { $set: set, $inc: { version: 1 } }, { new: true, runValidators: true },
+        );
+        if (!updated) return reply.code(409).send({ error: "ข้อมูลตัวละครเปลี่ยนระหว่างวิเคราะห์ กรุณาลองอีกครั้ง" });
+        return updated;
+      });
+    } catch (error) {
+      if (error instanceof ProjectActivityError) return reply.code(error.statusCode).send({ error: error.message });
+      throw error;
+    }
+  });
+
   app.patch("/characters/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
     const c = await Character.findOneAndUpdate({ _id: id, status: { $ne: "merged" } }, req.body as object, { new: true });

@@ -101,6 +101,20 @@ function returnPlan(plan: unknown) {
 }
 
 describe("short-drama planning", () => {
+  it("uses the confirmed replacement script instead of old shots and source dialogue", async () => {
+    const revised = { ...scene, scriptNeedsShots: true, scriptOverride: { action: 'พ่อวางอาวุธ', actionSeconds: 1,
+      dialogue: [{ speakerName: 'พ่อ', lineTh: 'ฉันจะรับผิดชอบเอง' }] }, dramaBeat: { ...scene.dramaBeat, dialogueFromShots: true } };
+    db.llm.mockImplementation(async ({ user }) => {
+      expect(user).toContain('พ่อวางอาวุธ');
+      expect(user).toContain('ฉันจะรับผิดชอบเอง');
+      expect(user).not.toContain(question);
+      expect(user).not.toContain(reply);
+      throw new Error('stop after verifying request');
+    });
+    await expect(buildShotsForScene(revised, episode, characters)).rejects.toThrow();
+    expect(db.llm).toHaveBeenCalled();
+    expect(db.saveShot).not.toHaveBeenCalled();
+  });
   it("requires four user-numbered shots and keeps the quoted line with the named group in shot three", async () => {
     const lineTh = "วางอาวุธลง เดี๋ยวนี้!";
     const oldLine = "วางอาวุธลง!";

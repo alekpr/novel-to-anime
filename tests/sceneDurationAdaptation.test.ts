@@ -3,12 +3,13 @@ import type { ZodIssue, ZodTypeAny } from "zod";
 import { LLMOutputValidationError, type StructuredRepair } from "../src/llm/client.js";
 import { planSceneBreakdown, runSceneBreakdown } from "../src/services/scene.service.js";
 
-const mocks = vi.hoisted(() => ({ llm: vi.fn(), episode: vi.fn(), save: vi.fn(), job: vi.fn() }));
+const mocks = vi.hoisted(() => ({ llm: vi.fn(), episode: vi.fn(), previousEpisode: vi.fn(), previousScene: vi.fn(), save: vi.fn(), job: vi.fn() }));
 vi.mock("../src/llm/client.js", async importOriginal => ({
   ...await importOriginal<typeof import("../src/llm/client.js")>(), callStructured: mocks.llm,
 }));
 vi.mock("../src/models/Episode.js", () => ({ Episode: {
   findById: () => ({ lean: mocks.episode }), findByIdAndUpdate: vi.fn(),
+  findOne: () => ({ select: () => ({ lean: mocks.previousEpisode }) }),
 } }));
 vi.mock("../src/models/Project.js", () => ({ Project: {
   findById: () => ({ lean: async () => ({ videoModel: { name: "minimax-h3" } }) }),
@@ -20,6 +21,7 @@ vi.mock("../src/models/Location.js", () => ({ Location: { find: () => ({ lean: a
 vi.mock("../src/models/Job.js", () => ({ Job: { findByIdAndUpdate: mocks.job } }));
 vi.mock("../src/models/Scene.js", () => ({ Scene: {
   find: () => ({ select: () => ({ lean: async () => [] }) }), deleteMany: vi.fn(), create: mocks.save,
+  findOne: () => ({ sort: () => ({ select: () => ({ lean: mocks.previousScene }) }) }),
 } }));
 
 const paragraphs = [
@@ -50,6 +52,18 @@ function reply(candidate: unknown) {
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.episode.mockResolvedValue({ number: 1, paragraphs, targetDurationSec: 24 });
+});
+
+it("provides the previous episode ending as context without adding it to source coverage", async () => {
+  mocks.episode.mockResolvedValue({ number: 2, paragraphs, targetDurationSec: 14 });
+  mocks.previousEpisode.mockResolvedValue({ _id: 'ep1', number: 1, title: 'ก่อนหน้า', paragraphs: [{ text: 'พิมยังอยู่ในร้านเดิม' }] });
+  mocks.previousScene.mockResolvedValue({ summary: 'พิมรอในร้าน' });
+  mocks.llm.mockImplementationOnce(async ({ user, schema }: { user: string; schema: ZodTypeAny }) => {
+    expect(user).toContain('พิมยังอยู่ในร้านเดิม');
+    expect(user).toContain('not part of this episode');
+    return { data: schema.parse(sourcePlan), tokens: { in: 0, out: 0 } };
+  });
+  await planSceneBreakdown('project', 'episode');
 });
 
 it("saves a closer plan with source coverage, separate inserted action and dialogue for shot generation", async () => {

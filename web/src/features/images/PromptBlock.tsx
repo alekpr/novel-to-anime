@@ -27,9 +27,9 @@ export function CharacterImagePrompt({ char, resources, outfitIndex }: {
 export function characterImagePromptText(char: Character, outfitIndex?: number) {
   const outfit = outfitIndex === undefined ? undefined : char.outfits?.[outfitIndex]
   const mainOutfit = char.outfits?.[0]
-  const wardrobe = outfit ? outfit.outfitPrompt || outfit.description : char.referenceWardrobe ||
-    (char.singleImageReference ? mainOutfit?.outfitPrompt || mainOutfit?.description : char.appearance?.defaultOutfit)
-  return characterReferenceSheet(char.name, outfit?.referenceAppearance || characterPromptAppearance(char), wardrobe || '')
+  const wardrobe = outfit ? outfit.outfitPrompt || outfit.description || char.visualWardrobe : char.referenceWardrobe ||
+    (char.singleImageReference ? mainOutfit?.outfitPrompt || mainOutfit?.description : char.appearance?.defaultOutfit) || char.visualWardrobe
+  return characterReferenceSheet(char.name, outfit?.referenceAppearance || characterPromptAppearance(char), wardrobe || '', char.visualPersonality)
 }
 
 export function CopyPromptButton({ label, text, card = false }: {

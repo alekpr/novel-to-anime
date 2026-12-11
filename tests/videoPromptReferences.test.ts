@@ -30,6 +30,39 @@ beforeEach(() => {
   db.episode.mockReturnValue({ lean: async () => null });
 });
 
+it('keeps two outfit images for each changing character without treating them as extra people', async () => {
+  const [sceneId, projectId, episodeId, aId, bId] = Array.from({ length: 5 }, () => new Types.ObjectId());
+  const cast = [aId, bId].map((id, i) => ({ _id: id, name: i ? 'Niran' : 'Mali', outfits: [
+    { name: 'Before', description: 'Blue shirt' }, { name: 'After', description: 'Silver coat' },
+  ] }));
+  const keys = cast.map(character => outfitImageKeys({ ...character, _id: String(character._id) }));
+  db.characters.mockReturnValue({ lean: async () => cast });
+  db.locations.mockReturnValue({ lean: async () => [] });
+  db.shots.mockReturnValue({ sort: () => ({ lean: async () => [{ _id: new Types.ObjectId(), order: 1, durationSec: 4,
+    characterIds: [aId, bId], direction: {}, dialogue: [] }] }) });
+  db.scenes.mockReturnValue({ select: () => ({ lean: async () => [] }) });
+  db.neighbor.mockReturnValue({ sort: () => ({ select: () => ({ lean: async () => null }) }) });
+  db.project.mockReturnValue({ select: () => ({ lean: async () => null }) });
+  db.save.mockResolvedValue({ matchedCount: 1 });
+  db.generate.mockImplementation(async ({ schema, user }) => {
+    const input = JSON.parse(user);
+    expect(input.outfitChanges).toHaveLength(2);
+    return { data: schema.parse({ overview: 'Two friends transform.', references: input.references.map((ref: { subject: number; name: string; role: string }) => ({
+      subject: ref.subject, description: ref.role === 'extra' ? 'Silver coat reference.' : 'A person in a blue shirt.',
+    })), shots: [{ order: 1, direction: 'Their clothing changes into silver coats.', environmentalActivity: 'A curtain moves softly.' }] }) };
+  });
+  await runShortDramaPrompt({ _id: sceneId, projectId, episodeId, characterIds: [aId, bId], updatedAt: new Date(),
+    sceneCode: 'EP01-S01', order: 1, estDurationSec: 4, shotsApproved: true, clips: [], dramaBeat: {
+      wardrobe: cast.map((character, i) => ({ characterId: character._id, outfit: 'Before', outfitKey: keys[i][0] })),
+      outfitChanges: cast.map((character, i) => ({ characterId: character._id, fromKey: keys[i][0], toKey: keys[i][1] })),
+    } });
+  const clip: Clip = db.save.mock.calls[0][1].$set.clips[0];
+  expect(clip.referenceSlots?.map(slot => slot.resourceKey)).toEqual([keys[0][0], keys[1][0], keys[0][1], keys[1][1]]);
+  expect(clip.videoPrompt).toContain('OUTFIT CHANGES');
+  expect(clip.videoPrompt.match(/same person/g)).toHaveLength(2);
+  expect(clip.videoPrompt).not.toContain('Keep the following wardrobe throughout the clip');
+});
+
 it.each([false, true])("uses the explicitly selected wardrobe even with a legacy shot reference (shared = %s)", async singleImageReference => {
   const [sceneId, projectId, episodeId, characterId] = Array.from({ length: 4 }, () => new Types.ObjectId());
   const character = { _id: characterId, name: "Mali", singleImageReference, outfits: [
@@ -174,7 +207,7 @@ it("binds shot props to H3 Picture slots and resolves only the actual speaker's 
   db.props.mockReturnValue({ select: () => ({ lean: async () => [prop] }) });
   db.project.mockReturnValue({ select: () => ({ lean: async () => null }) });
   db.save.mockResolvedValue({ matchedCount: 1 });
-  db.generate.mockImplementation(async ({ schema }) => {
+  db.generate.mockImplementation(async ({ schema, repair }) => {
     const output = {
     overview: "An envelope changes hands.", blocking: "Both characters stand at the desk.",
     openingBlocking: "Both already stand close beside the desk, and <Subject 1> holds the envelope in her right hand.",
@@ -196,6 +229,15 @@ it("binds shot props to H3 Picture slots and resolves only the actual speaker's 
       { ...output.shots[0], direction: "Set the camera 2.2 meters above the ground." },
       output.shots[1],
     ] };
+    const missingOpening = { ...output, openingBlocking: '' };
+    const issue = schema.safeParse(missingOpening);
+    expect(issue.success).toBe(false);
+    const openingRepair = repair(missingOpening, issue.error!.issues);
+    expect(openingRepair).toBeDefined();
+    expect(JSON.parse(openingRepair.user).previousEndBlocking).toBe(endBlocking);
+    expect(schema.safeParse(openingRepair.merge({ openingBlocking: output.openingBlocking })).success).toBe(true);
+    expect(schema.safeParse({ ...output, references: output.references.map((ref, index) => index >= 2 ? { ...ref, wardrobe: "" } : ref) }).success).toBe(true);
+    expect(repair(missingOpening, [{ path: ['shots', 0, 'order'] }])).toBeUndefined();
     expect(schema.safeParse({ ...output, shots: [{ ...output.shots[0], environmentalActivity: '' }, output.shots[1]] }).success).toBe(false);
     expect(schema.safeParse(engineering).error?.issues[0]).toMatchObject({ path: ["shots", 0, "direction"] });
     expect(schema.safeParse({ ...output, shots: [{ ...output.shots[0], cameraMotion: "" }, output.shots[1]] }).error?.issues)

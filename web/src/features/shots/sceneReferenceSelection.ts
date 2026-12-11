@@ -67,6 +67,8 @@ export function sceneReferenceSelection(
   const offscreenIds = new Set(shots.flatMap(shot => shot.dialogue.filter(line => line.audioSource).map(line => entityId(line.speakerId))))
   const castIds = new Set(sceneVisualCastIds(scene.characterIds, shots).map(entityId))
   const wardrobe = new Map(scene.dramaBeat?.wardrobe?.map(entry => [entry.characterId, entry]))
+  const changes = scene.dramaBeat?.outfitChanges ?? []
+  const transitionIds = new Set(changes.map(change => change.characterId))
   const characterKeys = resources.chars.flatMap(character => {
     if (!castIds.has(character._id) || (offscreenIds.has(character._id) && !visibleIds.has(character._id))) return []
     if (character.singleImageReference) return characterReferenceKeys(character)
@@ -79,10 +81,13 @@ export function sceneReferenceSelection(
   const propKeys = shots.flatMap(shot => (shot.propIds ?? []).map(propImageKey))
   const defaults = scene.shotReferenceKeys ?? (savedSlots.length
     ? savedSlots.flatMap(slot => slot.key ? [slot.key] : [])
-    : [...characterKeys, ...locationKeys, ...propKeys])
+    : [...characterKeys, ...changes.flatMap(change => {
+      const character = resources.chars.find(item => item._id === change.characterId)
+      return character?.singleImageReference ? [characterImageKey(change.characterId)] : [change.fromKey, change.toKey]
+    }), ...locationKeys, ...propKeys])
   const formerKeys = new Map(resources.chars.flatMap(character => previousCharacterReferenceKeys(character)
     .map(key => [key, characterReferenceKeys(character)[0]] as const)))
-  const currentDefaults = useLatestAutomaticPictures(defaults, resources.chars, [...wardrobe.values()])
+  const currentDefaults = useLatestAutomaticPictures(defaults, resources.chars.filter(character => !transitionIds.has(character._id)), [...wardrobe.values()])
   const readyDefaults = [...new Set(currentDefaults.map(key => formerKeys.get(key) ?? key)
     .filter(key => readySceneReference(resources.references[key])))]
     .slice(0, MAX_REFERENCE_IMAGES)
@@ -96,8 +101,9 @@ export function sceneReferenceSelection(
   }
   const editedOutfits = editedOutfitReferenceIds(resources.chars, overrides)
   const referencedIds = new Set([...checked].map(wardrobeReferenceCharacterId))
-  const locked = wardrobePictureKeys(resources.chars, [...wardrobe.values()].filter(choice => !editedOutfits.has(choice.characterId) &&
+  const locked = wardrobePictureKeys(resources.chars, [...wardrobe.values()].filter(choice => !transitionIds.has(choice.characterId) && !editedOutfits.has(choice.characterId) &&
     (castIds.has(choice.characterId) || referencedIds.has(choice.characterId)) &&
+    (choice.source !== 'auto' || scene.shotReferenceKeys === undefined || referencedIds.has(choice.characterId)) &&
     (scene.shotReferenceKeys === undefined || referencedIds.has(choice.characterId) ||
       !resources.chars.find(character => character._id === choice.characterId)?.singleImageReference) &&
     (!offscreenIds.has(choice.characterId) || visibleIds.has(choice.characterId))))
